@@ -395,3 +395,63 @@ class AccountSelfServiceTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertTrue(User.objects.filter(pk=self.me.pk).exists())
         self.assertIn("_auth_user_id", self.client.session)
+
+
+class EventCalendarTests(TestCase):
+    """Calendrier des événements publiés sur l'accueil."""
+
+    def make_event(self, title, start, days=0, status=None, category="hackathon"):
+        from datetime import timedelta
+        from decimal import Decimal
+
+        return Event.objects.create(
+            title=title, description="Desc", event_type=Event.EventType.FESTIVAL, category=category,
+            start_date=start, end_date=start + timedelta(days=days, hours=3),
+            registration_deadline=start - timedelta(days=1), capacity=100,
+            ticket_price=Decimal("10.00"), location="Tunis", status=status or Event.Status.PUBLISHED,
+        )
+
+    def month_start(self, year, month):
+        from datetime import datetime
+        from django.utils import timezone
+
+        return timezone.make_aware(datetime(year, month, 10, 18, 30))
+
+    def test_home_shows_calendar_of_current_month(self):
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        self.make_event("Concert du mois", self.month_start(today.year, today.month))
+        response = self.client.get(reverse("core:home"))
+        self.assertContains(response, 'data-calendar')
+        self.assertContains(response, "Concert du mois")
+        self.assertContains(response, "18:30")
+
+    def test_only_published_events_are_shown(self):
+        self.make_event("Brouillon secret", self.month_start(2026, 3), status=Event.Status.DRAFT)
+        self.make_event("Festival public", self.month_start(2026, 3))
+        response = self.client.get(reverse("core:calendar"), {"mois": "2026-03"})
+        self.assertContains(response, "Festival public")
+        self.assertNotContains(response, "Brouillon secret")
+        self.assertContains(response, "Mars 2026")
+
+    def test_multi_day_event_appears_on_each_day(self):
+        self.make_event("Festival trois jours", self.month_start(2026, 5), days=2)
+        cal = self.client.get(reverse("core:calendar"), {"mois": "2026-05"}).context["cal"]
+        days = [d["date"].day for week in cal["weeks"] for d in week if d["in_month"] and d["count"]]
+        self.assertEqual(days, [10, 11, 12])
+
+    def test_navigation_links_and_invalid_month(self):
+        cal = self.client.get(reverse("core:calendar"), {"mois": "2026-01"}).context["cal"]
+        self.assertEqual((cal["prev"], cal["next"]), ("2025-12", "2026-02"))
+        response = self.client.get(reverse("core:calendar"), {"mois": "pas-un-mois"})
+        self.assertEqual(response.status_code, 200)
+
+    def test_event_chip_links_to_public_detail_and_overflow(self):
+        start = self.month_start(2026, 6)
+        first = self.make_event("Un", start)
+        self.make_event("Deux", start)
+        self.make_event("Trois", start)
+        response = self.client.get(reverse("core:calendar"), {"mois": "2026-06"})
+        self.assertContains(response, first.get_absolute_url())
+        self.assertContains(response, "+1 autre")

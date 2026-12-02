@@ -9,6 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from core.access import can_access_namespace
+from core.calendar import build_month, parse_month
 from core.services import event_card_payload, platform_snapshot, upcoming_events
 from events_program.models import Event
 
@@ -24,8 +25,6 @@ def _organize_url(user):
 
 def home(request):
     snapshot = platform_snapshot()
-    evolution = snapshot["evolution"]
-    peak = max((item["value"] for item in evolution), default=0)
     home_events = upcoming_events(limit=6)
     return render(
         request,
@@ -33,14 +32,18 @@ def home(request):
         {
             "page_title": "Accueil",
             "snapshot": snapshot,
-            "evolution_bars": [
-                {**item, "height": round(item["value"] / peak * 100) if peak else 0} for item in evolution
-            ],
+            "cal": build_month(*parse_month(request.GET.get("mois"))),
             "events": home_events,
             "search": {**search_options(upcoming_events(limit=48)["items"]), "filters": {}},
             "organize_url": _organize_url(request.user),
         },
     )
+
+
+def calendar_fragment(request):
+    """Calendrier d'un mois (fragment HTML chargé par app.js lors d'un changement de mois)."""
+    return render(request, "core/components/event_calendar.html",
+                  {"cal": build_month(*parse_month(request.GET.get("mois")))})
 
 
 DATE_PERIODS = [
