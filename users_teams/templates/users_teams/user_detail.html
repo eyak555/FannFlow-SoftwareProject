@@ -1,10 +1,11 @@
 {% extends "core/layouts/detail.html" %}
 {% load static %}
 
-{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}?v=3">{% endblock %}
 
 {% block page_actions %}
   <a class="btn btn-secondary" href="{% url 'users_teams:user_list' %}">Retour à la liste</a>
+  <a class="btn btn-ghost" href="{% url 'users_teams:user_report' managed_user.pk %}" download><i data-lucide="file-down" aria-hidden="true"></i> Fiche PDF</a>
   <a class="btn btn-primary" href="{% url 'users_teams:user_update' managed_user.pk %}">Modifier</a>
   {% if managed_user.pk != user.pk %}
     <a class="btn btn-danger" href="{% url 'users_teams:user_delete' managed_user.pk %}">Supprimer</a>

@@ -1,7 +1,7 @@
 {% extends "core/base.html" %}
 {% load static %}
 
-{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}?v=3">{% endblock %}
 
 {% block content %}
   <header class="adm-head">
@@ -9,13 +9,14 @@
       <h1>{% if selected_event %}Organisateurs de « {{ selected_event.title }} »{% else %}{{ page_title }}{% endif %}</h1>
       <p class="adm-head__lead">{% if can_manage %}Affectez un ou plusieurs organisateurs à un événement, gérez leurs permissions et leurs tâches.{% else %}Les événements auxquels vous êtes affecté(e).{% endif %}</p>
     </div>
-    {% if can_manage %}
-      <div class="adm-head__actions">
+    <div class="adm-head__actions">
+      {% include "users_teams/components/export_menu.html" with export_url="users_teams:assignment_export" align="start" pdf_label=selected_event|yesno:"Rapport des organisateurs,Rapport PDF" %}
+      {% if can_manage %}
         <a class="btn btn-primary" href="{% url 'users_teams:assignment_create' %}{% if selected_event %}?event={{ selected_event.pk }}{% endif %}">
           <i data-lucide="user-plus" aria-hidden="true"></i> Affecter des organisateurs
         </a>
-      </div>
-    {% endif %}
+      {% endif %}
+    </div>
   </header>
 
   <section class="kpi2-grid" aria-label="Résumé des affectations">
@@ -55,14 +56,54 @@
         </select>
       </div>
     </div>
-    <div class="search-panel__actions">
-      <div class="field" style="min-width:220px">
-        <label for="filter-permissions">Permissions</label>
-        <select class="ff-input" id="filter-permissions" name="permissions">
-          <option value="">Toutes</option>
-          {% for value, label in permission_choices %}<option value="{{ value }}"{% if filters.permissions == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select>
+    <details class="search-panel__advanced"{% if advanced_active %} open{% endif %}>
+      <summary><i data-lucide="sliders-horizontal" aria-hidden="true"></i> Filtrage avancé{% if advanced_active %} <span class="tag tag--accent">actif</span>{% endif %}</summary>
+      <div class="search-panel__grid">
+        <div class="field">
+          <label for="filter-permissions">Permissions</label>
+          <select class="ff-input" id="filter-permissions" name="permissions">
+            <option value="">Toutes</option>
+            {% for value, label in permission_choices %}<option value="{{ value }}"{% if filters.permissions == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </div>
+        {% if can_manage %}
+          <div class="field">
+            <label for="filter-organizer">Organisateur</label>
+            <select class="ff-input" id="filter-organizer" name="organizer">
+              <option value="">Tous</option>
+              {% for person in organizers %}<option value="{{ person.pk }}"{% if filters.organizer == person.pk|stringformat:"s" %} selected{% endif %}>{{ person.last_name }} {{ person.first_name }}</option>{% endfor %}
+            </select>
+          </div>
+        {% endif %}
+        <div class="field">
+          <label for="filter-task-status">Avancement de la tâche</label>
+          <select class="ff-input" id="filter-task-status" name="task_status">
+            <option value="">Tous</option>
+            {% for value, label in task_status_choices %}<option value="{{ value }}"{% if filters.task_status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="filter-assigned-from">Affecté à partir du</label>
+          <input class="ff-input" id="filter-assigned-from" type="date" name="assigned_from" value="{{ filters.assigned_from }}">
+        </div>
+        <div class="field">
+          <label for="filter-assigned-to">Affecté jusqu’au</label>
+          <input class="ff-input" id="filter-assigned-to" type="date" name="assigned_to" value="{{ filters.assigned_to }}">
+        </div>
+        <div class="field">
+          <label for="filter-event-from">Événement à partir du</label>
+          <input class="ff-input" id="filter-event-from" type="date" name="event_from" value="{{ filters.event_from }}">
+        </div>
+        <div class="field">
+          <label for="filter-event-to">Événement jusqu’au</label>
+          <input class="ff-input" id="filter-event-to" type="date" name="event_to" value="{{ filters.event_to }}">
+        </div>
       </div>
+    </details>
+
+    <div class="search-panel__actions">
+      <span class="text-muted">{% if advanced_active %}<i data-lucide="filter" aria-hidden="true"></i> Filtres avancés appliqués{% endif %}</span>
+      <input type="hidden" name="per_page" value="{{ selected_page_size }}">
       <div class="form-actions">
         <a class="btn btn-ghost" href="{% url 'users_teams:assignment_list' %}"><i data-lucide="rotate-ccw" aria-hidden="true"></i> Réinitialiser</a>
         <button type="submit" class="btn btn-primary"><i data-lucide="search" aria-hidden="true"></i> Rechercher</button>
@@ -107,7 +148,7 @@
     <div class="state">
       <span class="icon-badge"><i data-lucide="calendar-check" aria-hidden="true"></i></span>
       <h3>Aucune affectation</h3>
-      <p>{% if filters.q or filters.event or filters.status or filters.permissions %}Aucune affectation ne correspond à ces critères.{% elif can_manage %}Commencez par affecter des organisateurs à un événement.{% else %}Vous n’êtes affecté(e) à aucun événement pour le moment.{% endif %}</p>
+      <p>{% if any_filter %}Aucune affectation ne correspond à ces critères.{% elif can_manage %}Commencez par affecter des organisateurs à un événement.{% else %}Vous n’êtes affecté(e) à aucun événement pour le moment.{% endif %}</p>
       {% if can_manage %}<a class="btn btn-primary" href="{% url 'users_teams:assignment_create' %}" style="margin-top:8px"><i data-lucide="user-plus" aria-hidden="true"></i> Affecter des organisateurs</a>{% endif %}
     </div>
   {% endif %}
