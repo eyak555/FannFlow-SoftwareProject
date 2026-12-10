@@ -1,3 +1,4 @@
+from operator import itemgetter
 from urllib.parse import urlencode, urlsplit
 
 from django.conf import settings
@@ -24,7 +25,7 @@ from .forms import (
 )
 from .inventory import check_allocation_stock, check_resource_stock, inventory_for_update
 from .models import EventRequirements, Resource, ResourceAllocation, Venue
-from .pdf import inventory_pdf
+from .pdf import entity_pdf, inventory_pdf
 from .permissions import can_administer_operations, events_for, is_operations_director
 from .planning import allocation_options
 from .reports import inventory_report
@@ -36,6 +37,31 @@ FORMS = {
     "resources": ResourceForm,
     "resource-allocations": ResourceAllocationForm,
 }
+INVENTORY_SORTS = [
+    ("name", "Nom de A à Z", None, False),
+    ("free", "Stock disponible croissant", "free", False),
+    ("shortage", "Risque de rupture décroissant", "shortage", True),
+    ("used", "Unités utilisées décroissantes", "used", True),
+]
+
+
+def search_text(request):
+    return request.GET.get("q", "").strip()[:150]
+
+
+def resource_matches(search):
+    return Q(name__icontains=search) | Q(type__icontains=search) | Q(location__icontains=search)
+
+
+def sort_option(request, options):
+    selected = request.GET.get("sort")
+    return next((option for option in options if option[0] == selected), options[0])
+
+
+def pdf_response(request, document, filename):
+    response = FileResponse(document, as_attachment=request.GET.get("preview") != "1", filename=filename)
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 class OperationsRoleMixin:
@@ -226,11 +252,24 @@ class InventoryReportView(OperationsAccessMixin, TemplateView):
     def test_func(self):
         return self.is_admin
 
+    def get_rows(self, now, search, sort):
+        resources = Resource.objects.all()
+        if search:
+            resources = resources.filter(resource_matches(search))
+        rows = inventory_report(now, resources)
+        _, _, key, descending = sort
+        if key:
+            rows.sort(key=itemgetter(key), reverse=descending)
+        return rows
+
     def get_context_data(self, **kwargs):
         now = timezone.now()
-        rows = inventory_report(now)
+        search = search_text(self.request)
+        sort = sort_option(self.request, INVENTORY_SORTS)
+        rows = self.get_rows(now, search, sort)
         return super().get_context_data(
-            page_title="Inventaire et prévisions", rows=rows, now=now,
+            page_title="Inventaire et prévisions", rows=rows, now=now, search=search,
+            sort_options=INVENTORY_SORTS, selected_sort=sort[0], default_sort=INVENTORY_SORTS[0][0],
             low_count=sum(row["low"] for row in rows),
             risk_count=sum(row["shortage"] > 0 for row in rows), **kwargs,
         )
@@ -239,9 +278,8 @@ class InventoryReportView(OperationsAccessMixin, TemplateView):
 class InventoryExportView(InventoryReportView):
     def get(self, request, *args, **kwargs):
         now = timezone.now()
-        return FileResponse(
-            inventory_pdf(inventory_report(now), now), as_attachment=True, filename="inventaire-fannflow.pdf",
-        )
+        rows = self.get_rows(now, search_text(request), sort_option(request, INVENTORY_SORTS))
+        return pdf_response(request, inventory_pdf(rows, now), "inventaire-fannflow.pdf")
 
 
 class EntityViewMixin(OperationsAccessMixin):
@@ -288,7 +326,8 @@ class EntityListView(EntityViewMixin, ListView):
 
     def get_queryset(self):
         queryset = super().get_queryset()
-        self.search = self.request.GET.get("q", "").strip()[:150]
+        self.search = search_text(self.request)
+        self.selected_sort, _, ordering = sort_option(self.request, self.entity["sorts"])
         self.selected_filter = self.request.GET.get("filter", "")
         if self.selected_filter not in dict(self.entity["filters"]):
             self.selected_filter = ""
@@ -303,9 +342,7 @@ class EntityListView(EntityViewMixin, ListView):
                 queryset = queryset.filter(accessibility=self.selected_filter == "accessible")
         elif self.model is Resource:
             if self.search:
-                queryset = queryset.filter(
-                    Q(name__icontains=self.search) | Q(type__icontains=self.search) | Q(location__icontains=self.search)
-                )
+                queryset = queryset.filter(resource_matches(self.search))
             if self.selected_filter == "in-stock":
                 queryset = queryset.filter(quantity__gt=0)
             elif self.selected_filter == "out-of-stock":
@@ -317,8 +354,9 @@ class EntityListView(EntityViewMixin, ListView):
         else:
             if self.search:
                 criteria = Q(resource__name__icontains=self.search) | Q(program_event__title__icontains=self.search)
-                if self.search.isdecimal() and int(self.search) <= 2**63 - 1:
-                    criteria |= Q(event_id=int(self.search))
+                event_number = self.search.removeprefix("#")
+                if event_number.isdecimal() and int(event_number) <= 2**63 - 1:
+                    criteria |= Q(event_id=int(event_number))
                 queryset = queryset.filter(criteria)
             if self.selected_filter == "upcoming":
                 queryset = queryset.filter(start_time__gt=self.now)
@@ -326,7 +364,7 @@ class EntityListView(EntityViewMixin, ListView):
                 queryset = queryset.filter(start_time__lte=self.now, end_time__gt=self.now)
             elif self.selected_filter == "ended":
                 queryset = queryset.filter(end_time__lte=self.now)
-        return queryset
+        return queryset.order_by(*ordering)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -334,9 +372,17 @@ class EntityListView(EntityViewMixin, ListView):
         context["results_page"] = context.pop("page_obj")
         context.update(
             page_title=self.entity["plural"], search=self.search,
-            selected_filter=self.selected_filter, now=self.now,
+            selected_filter=self.selected_filter, now=self.now, selected_sort=self.selected_sort,
+            default_sort=self.entity["sorts"][0][0], sort_options=self.entity["sorts"],
         )
         return context
+
+
+class EntityExportView(EntityListView):
+    def get(self, request, *args, **kwargs):
+        objects = self.get_queryset().iterator()
+        document = entity_pdf(self.entity, objects, self.now)
+        return pdf_response(request, document, f"fannflow-{self.entity['slug']}.pdf")
 
 
 class EntityDetailView(EntityViewMixin, DetailView):

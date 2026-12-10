@@ -13,6 +13,7 @@ urlpatterns = [
     path("inventaire/", views.InventoryReportView.as_view(), name="inventory"),
     path("inventaire/export.pdf", views.InventoryExportView.as_view(), name="inventory_pdf"),
     path("allocations/optimiser/", views.AllocationPlanningView.as_view(), name="allocation_planning"),
+    path("<slug:entity>/export.pdf", views.EntityExportView.as_view(), name="entity_pdf"),
     path("<slug:entity>/nouveau/", views.EntityCreateView.as_view(), name="entity_create"),
     path("<slug:entity>/<int:pk>/modifier/", views.EntityUpdateView.as_view(), name="entity_update"),
     path("<slug:entity>/<int:pk>/supprimer/", views.EntityDeleteView.as_view(), name="entity_delete"),

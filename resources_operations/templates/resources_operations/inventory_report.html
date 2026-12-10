@@ -10,8 +10,15 @@
       <h1>{{ page_title }}</h1>
       <p class="lede">Disponibilité au {{ now|date:"d/m/Y à H:i" }} et demande estimée sur quatre semaines.</p>
     </div>
-    <a class="btn btn-primary" href="{% url 'resources_operations:inventory_pdf' %}">Exporter en PDF</a>
+    <div class="page-header__actions">
+      {% url 'resources_operations:inventory_pdf' as pdf_url %}
+      {% include "resources_operations/components/pdf_actions.html" %}
+    </div>
   </header>
+
+  {% url 'resources_operations:inventory' as reset_url %}
+  {% include "resources_operations/components/list_filters.html" with search_placeholder="Nom, type ou emplacement" %}
+  <p class="operations-results">{{ rows|length }} résultat{{ rows|length|pluralize }}</p>
 
   {% if rows %}
     <p class="operations-summary">
@@ -72,6 +79,8 @@
         </tbody>
       </table>
     </div>
+  {% elif search %}
+    <p>Aucun résultat. Modifiez ou réinitialisez la recherche.</p>
   {% else %}
     <p>Aucune ressource enregistrée. <a href="{% url 'resources_operations:entity_create' 'resources' %}">Ajouter une ressource</a>.</p>
   {% endif %}

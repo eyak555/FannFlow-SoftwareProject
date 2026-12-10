@@ -9,6 +9,8 @@
 {% endblock %}
 
 {% block page_actions %}
+  {% url 'resources_operations:entity_pdf' entity.slug as pdf_url %}
+  {% include "resources_operations/components/pdf_actions.html" %}
   {% if entity.slug == "resource-allocations" %}
     <a class="btn btn-secondary" href="{% url 'resources_operations:allocation_planning' %}">Optimiser une allocation</a>
   {% elif entity.slug == "resources" %}
@@ -18,28 +20,8 @@
 {% endblock %}
 
 {% block filters %}
-  <form class="operations-filters" method="get">
-    <div class="field operations-search">
-      <label for="operations-search">Rechercher</label>
-      <input class="ff-input" id="operations-search" type="search" name="q" value="{{ search }}"
-             maxlength="150" placeholder="{{ entity.search_label }}">
-    </div>
-    <div class="field">
-      <label for="operations-filter">{{ entity.filter_label }}</label>
-      <select class="ff-input" id="operations-filter" name="filter">
-        <option value="">Tous</option>
-        {% for value, label in entity.filters %}
-          <option value="{{ value }}"{% if selected_filter == value %} selected{% endif %}>{{ label }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <div class="entity-actions">
-      <button class="btn btn-primary" type="submit">Appliquer</button>
-      {% if search or selected_filter %}
-        <a class="btn btn-secondary" href="{% url 'resources_operations:entity_list' entity.slug %}">Réinitialiser</a>
-      {% endif %}
-    </div>
-  </form>
+  {% url 'resources_operations:entity_list' entity.slug as reset_url %}
+  {% include "resources_operations/components/list_filters.html" with search_placeholder=entity.search_label filter_label=entity.filter_label filter_options=entity.filters %}
   <p class="operations-results">{{ results_page.paginator.count }} résultat{{ results_page.paginator.count|pluralize }}</p>
 {% endblock %}
 

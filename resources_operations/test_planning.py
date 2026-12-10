@@ -49,7 +49,7 @@ class OperationsPlanningTests(TestCase):
         allocation = self.url("entity_create", "resource-allocations")
         self.assertContains(self.client.get(allocation), "Rencontres (#12)")
         self.assertEqual(self.client.get(self.url("inventory")).status_code, 403)
-        self.assertEqual(self.client.get(self.url("inventory_pdf")).status_code, 403)
+        self.assertEqual(self.client.get(self.url("inventory_pdf"), {"preview": 1}).status_code, 403)
         self.assertEqual(self.client.post(self.url("entity_update", "resources", self.resource.pk), {
             "quantity": 100, "unit_cost": "1.00",
         }).status_code, 403)
@@ -134,8 +134,12 @@ class OperationsPlanningTests(TestCase):
 
         export = self.client.get(self.url("inventory_pdf"))
         self.assertEqual(export["Content-Type"], "application/pdf")
-        self.assertIn("inventaire-fannflow.pdf", export["Content-Disposition"])
+        self.assertEqual(export["Content-Disposition"], 'attachment; filename="inventaire-fannflow.pdf"')
         self.assertTrue(b"".join(export.streaming_content).startswith(b"%PDF-"))
+
+        preview = self.client.get(self.url("inventory_pdf"), {"preview": 1, "q": self.resource.name})
+        self.assertEqual(preview["Content-Disposition"], 'inline; filename="inventaire-fannflow.pdf"')
+        self.assertTrue(b"".join(preview.streaming_content).startswith(b"%PDF-"))
 
     def test_foreign_allocations_are_hidden_and_forbidden_to_director(self):
         other = create_user("other-director", director=True)

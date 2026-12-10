@@ -201,17 +201,22 @@ class ResourceOperationsTests(TestCase):
             self.url("detail", "resources", self.resource.pk),
         )
 
-    def test_pagination_preserves_search_and_filter(self):
+    def test_pagination_and_export_links_preserve_search_filter_and_sort(self):
         Venue.objects.bulk_create(
             Venue(name=f"Scène {index:02d}", address="Tunis", type="Plein air", capacity=100, accessibility=True)
             for index in range(13)
         )
         listing = self.url("list", "venues")
-        response = self.client.get(listing, {"q": "Tunis", "filter": "accessible"})
-        self.assertContains(response, "?q=Tunis&amp;filter=accessible&amp;page=2")
-        response = self.client.get(listing, {"q": "Tunis", "filter": "accessible", "page": 2})
-        self.assertContains(response, "Scène 12")
-        self.assertNotContains(response, "Scène 00")
+        criteria = {"q": "Tunis", "filter": "accessible", "sort": "name-desc"}
+        query = "q=Tunis&amp;filter=accessible&amp;sort=name-desc"
+        response = self.client.get(listing, criteria)
+        self.assertContains(response, f"?{query}&amp;page=2")
+        response = self.client.get(listing, {**criteria, "page": 2})
+        self.assertContains(response, "Scène 00")
+        self.assertNotContains(response, "Scène 12")
+        export = reverse("resources_operations:entity_pdf", args=["venues"])
+        self.assertContains(response, f'href="{export}?{query}&amp;preview=1"')
+        self.assertContains(response, f'href="{export}?{query}"')
 
     def test_module_access_enforces_roles_on_get_and_post(self):
         home = reverse("resources_operations:home")
@@ -222,6 +227,7 @@ class ResourceOperationsTests(TestCase):
         self.assertNotContains(response, f'href="{self.url("list", "resources")}"')
         self.assertContains(response, f'href="{self.url("list", "venues")}"')
         self.assertEqual(self.client.get(self.url("list", "resources")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("resources_operations:entity_pdf", args=["resources"])).status_code, 403)
         self.assertEqual(self.client.post(self.url("delete", "resources", self.resource.pk)).status_code, 403)
         self.assertRedirects(
             self.client.post(self.url("create", "venues"), self.venue_data()),

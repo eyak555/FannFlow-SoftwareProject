@@ -1,0 +1,32 @@
+<form class="operations-filters" method="get" role="search" aria-label="Recherche et tri">
+  <div class="field operations-search">
+    <label for="operations-search">Rechercher</label>
+    <input class="ff-input" id="operations-search" type="search" name="q" value="{{ search }}"
+           maxlength="150" placeholder="{{ search_placeholder }}">
+  </div>
+  {% if filter_options %}
+    <div class="field">
+      <label for="operations-filter">{{ filter_label }}</label>
+      <select class="ff-input" id="operations-filter" name="filter">
+        <option value="">Tous</option>
+        {% for value, label in filter_options %}
+          <option value="{{ value }}"{% if selected_filter == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  {% endif %}
+  <div class="field">
+    <label for="operations-sort">Trier par</label>
+    <select class="ff-input" id="operations-sort" name="sort">
+      {% for option in sort_options %}
+        <option value="{{ option.0 }}"{% if selected_sort == option.0 %} selected{% endif %}>{{ option.1 }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="entity-actions">
+    <button class="btn btn-primary" type="submit">Appliquer</button>
+    {% if search or selected_filter or selected_sort != default_sort %}
+      <a class="btn btn-secondary" href="{{ reset_url }}">Réinitialiser</a>
+    {% endif %}
+  </div>
+</form>

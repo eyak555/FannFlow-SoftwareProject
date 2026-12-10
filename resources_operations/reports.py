@@ -7,7 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .inventory import reservation_peak
-from .models import Resource, ResourceAllocation
+from .models import ResourceAllocation
 
 
 WEEK = timedelta(days=7)
@@ -55,19 +55,20 @@ def demand_forecast(history):
     }
 
 
-def inventory_report(now):
+def inventory_report(now, resources):
     current_week = week_start(now)
     earliest = current_week - HISTORY_WEEKS * WEEK
     horizon = current_week + FORECAST_WEEKS * WEEK
     allocations = ResourceAllocation.objects.filter(
         Q(end_time__gt=earliest, start_time__lt=horizon) | Q(used_quantity__isnull=False),
+        resource__in=resources,
     ).order_by().values_list("resource_id", "start_time", "end_time", "quantity", "used_quantity")
     by_resource = defaultdict(list)
     for resource_id, start, end, planned, used in allocations:
         by_resource[resource_id].append((start, end, planned, used))
 
     rows = []
-    for resource in Resource.objects.all():
+    for resource in resources:
         rows.append(resource_report(resource, by_resource[resource.pk], now, current_week, earliest))
     return rows
 
