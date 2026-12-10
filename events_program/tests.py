@@ -380,6 +380,90 @@ class EventProgramTests(TestCase):
         self.client.post(delete_url)
         self.assertTrue(Event.objects.filter(pk=event.pk).exists())
 
+    def test_event_list_search_sort_pagination_and_exports_share_filters(self):
+        for index in range(21):
+            self.make_event(
+                title=f"Concert {index:02d}",
+                status=Event.Status.PUBLISHED,
+            )
+        self.make_event(title="Autre événement", status=Event.Status.DRAFT)
+
+        list_url = reverse("events_program:entity_list", args=["events"])
+        filters = {"q": "concert", "status": "published", "sort": "-title"}
+        first_page = self.client.get(list_url, filters)
+        self.assertEqual(first_page.context["page_obj"].paginator.count, 21)
+        self.assertEqual(first_page.context["objects"][0].title, "Concert 20")
+        self.assertEqual(len(first_page.context["objects"]), 20)
+        self.assertContains(first_page, "Télécharger CSV")
+        self.assertContains(first_page, "sort=-title")
+
+        second_page = self.client.get(list_url, {**filters, "page": 2})
+        self.assertEqual(second_page.context["page_obj"].number, 2)
+        self.assertEqual(
+            [event.title for event in second_page.context["objects"]],
+            ["Concert 00"],
+        )
+
+        csv_response = self.client.get(
+            reverse("events_program:entity_export", args=["events", "csv"]),
+            filters,
+        )
+        self.assertEqual(csv_response["Content-Type"], "text/csv; charset=utf-8")
+        csv_content = csv_response.content.decode("utf-8-sig")
+        self.assertIn("Concert 20", csv_content)
+        self.assertNotIn("Autre événement", csv_content)
+        self.assertEqual(csv_content.count("Concert "), 21)
+
+        pdf_response = self.client.get(
+            reverse("events_program:entity_export", args=["events", "pdf"]),
+            filters,
+        )
+        self.assertEqual(pdf_response["Content-Type"], "application/pdf")
+        self.assertTrue(pdf_response.content.startswith(b"%PDF-"))
+
+    def test_activity_and_speaker_lists_can_be_searched_and_exported(self):
+        event = self.make_event()
+        speaker = Speaker.objects.create(
+            name="Nour Haddad",
+            organization="FannFlow",
+            country="Tunisie",
+            expertise="Musique",
+        )
+        activity = Activity.objects.create(
+            event=event,
+            title="Atelier de musique",
+            activity_type="Atelier",
+            start_time=event.start_date + timedelta(hours=1),
+            end_time=event.start_date + timedelta(hours=2),
+        )
+        activity.speakers.add(speaker)
+
+        for entity, search in (
+            ("activities", "Atelier"),
+            ("speakers", "Nour"),
+            ("activity-speakers", "Nour"),
+        ):
+            response = self.client.get(
+                reverse("events_program:entity_list", args=[entity]),
+                {"q": search},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.context["page_obj"].paginator.count, 1)
+
+            for export_format in ("csv", "pdf"):
+                export = self.client.get(
+                    reverse(
+                        "events_program:entity_export",
+                        args=[entity, export_format],
+                    ),
+                    {"q": search},
+                )
+                self.assertEqual(export.status_code, 200)
+                self.assertIn(
+                    "application/pdf" if export_format == "pdf" else "text/csv",
+                    export["Content-Type"],
+                )
+
     def test_activities_can_be_added_to_events_and_link_multiple_speakers(self):
         event = self.make_event()
         speakers = [

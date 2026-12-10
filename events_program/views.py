@@ -1,23 +1,31 @@
+import csv
 import hashlib
 import json
 import logging
 import socket
 from datetime import datetime, timedelta
+from io import BytesIO, StringIO
+from xml.sax.saxutils import escape
 
 from django.contrib import messages
 from django.conf import settings
 from django.core import signing
 from django.core.cache import cache
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import CharField, Count, Q, Sum
 from django.db.models.functions import Coalesce, TruncMonth
-from django.http import Http404, HttpResponseNotAllowed, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.dateparse import parse_date
 from django.utils.formats import date_format
 from django.utils import timezone
 from django.views.decorators.http import require_GET
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -71,6 +79,47 @@ ACTION_LABELS = {
     "detail": "Détail",
     "update": "Modification",
     "delete": "Suppression",
+}
+
+ENTITY_SEARCH_FIELDS = {
+    "events": ("title", "description", "location", "category"),
+    "activities": ("title", "event__title", "activity_type", "room"),
+    "speakers": ("name", "organization", "country", "expertise", "email"),
+    "activity-speakers": ("activity__title", "speaker__name"),
+}
+
+ENTITY_SORT_OPTIONS = {
+    "events": {
+        "date": ("start_date", "Date croissante"),
+        "-date": ("-start_date", "Date décroissante"),
+        "title": ("title", "Titre A → Z"),
+        "-title": ("-title", "Titre Z → A"),
+    },
+    "activities": {
+        "date": ("start_time", "Date croissante"),
+        "-date": ("-start_time", "Date décroissante"),
+        "title": ("title", "Titre A → Z"),
+        "-title": ("-title", "Titre Z → A"),
+    },
+    "speakers": {
+        "name": ("name", "Nom A → Z"),
+        "-name": ("-name", "Nom Z → A"),
+        "organization": ("organization", "Organisation A → Z"),
+        "-organization": ("-organization", "Organisation Z → A"),
+    },
+    "activity-speakers": {
+        "activity": ("activity__title", "Activité A → Z"),
+        "-activity": ("-activity__title", "Activité Z → A"),
+        "speaker": ("speaker__name", "Intervenant A → Z"),
+        "-speaker": ("-speaker__name", "Intervenant Z → A"),
+    },
+}
+
+ENTITY_DEFAULT_SORT = {
+    "events": "date",
+    "activities": "date",
+    "speakers": "name",
+    "activity-speakers": "activity",
 }
 
 TUNISIA_BOUNDS = {
@@ -649,6 +698,173 @@ def _event_delete_blocker(event):
     return ""
 
 
+def _entity_list_queryset(entity, query_params):
+    queryset = _entity_queryset(entity)
+    search = query_params.get("q", "").strip()
+    if search:
+        search_filter = Q()
+        for field in ENTITY_SEARCH_FIELDS[entity]:
+            search_filter |= Q(**{f"{field}__icontains": search})
+        queryset = queryset.filter(search_filter)
+
+    selected_status = query_params.get("status", "")
+    if entity == "events" and selected_status in Event.Status.values:
+        queryset = queryset.filter(status=selected_status)
+
+    sort_options = ENTITY_SORT_OPTIONS[entity]
+    requested_sort = query_params.get("sort", "")
+    selected_sort = (
+        requested_sort
+        if requested_sort in sort_options
+        else ENTITY_DEFAULT_SORT[entity]
+    )
+    queryset = queryset.order_by(sort_options[selected_sort][0], "pk")
+    return queryset, search, selected_status, selected_sort
+
+
+def _entity_export_data(entity, queryset):
+    if entity == "events":
+        headers = (
+            "Titre",
+            "Type",
+            "Catégorie",
+            "Début",
+            "Fin",
+            "Lieu",
+            "Responsable",
+            "Statut",
+        )
+        rows = (
+            (
+                event.title,
+                event.get_event_type_display(),
+                event.category_display,
+                timezone.localtime(event.start_date).strftime("%d/%m/%Y %H:%M"),
+                timezone.localtime(event.end_date).strftime("%d/%m/%Y %H:%M"),
+                event.location,
+                str(event.director or ""),
+                event.get_status_display(),
+            )
+            for event in queryset
+        )
+    elif entity == "activities":
+        headers = (
+            "Activité",
+            "Événement",
+            "Type",
+            "Début",
+            "Fin",
+            "Salle",
+            "Intervenants",
+        )
+        rows = (
+            (
+                activity.title,
+                activity.event.title,
+                activity.activity_type,
+                timezone.localtime(activity.start_time).strftime("%d/%m/%Y %H:%M"),
+                timezone.localtime(activity.end_time).strftime("%d/%m/%Y %H:%M"),
+                activity.room,
+                ", ".join(speaker.name for speaker in activity.speakers.all()),
+            )
+            for activity in queryset
+        )
+    elif entity == "speakers":
+        headers = ("Nom", "Organisation", "Pays", "Expertise", "Email")
+        rows = (
+            (
+                speaker.name,
+                speaker.organization,
+                speaker.country,
+                speaker.expertise,
+                speaker.email,
+            )
+            for speaker in queryset
+        )
+    else:
+        headers = ("Activité", "Intervenant")
+        rows = (
+            (assignment.activity.title, assignment.speaker.name)
+            for assignment in queryset
+        )
+    return headers, rows
+
+
+@require_GET
+def entity_export(request, entity, export_format):
+    if entity not in ENTITY_CONFIG or export_format not in ("csv", "pdf"):
+        raise Http404("Cet export n’existe pas.")
+
+    queryset, _, _, _ = _entity_list_queryset(entity, request.GET)
+    headers, rows = _entity_export_data(entity, queryset)
+    filename = f"events-program-{entity}.{export_format}"
+    if export_format == "csv":
+        output = StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(headers)
+        writer.writerows(rows)
+        response = HttpResponse(
+            "\ufeff" + output.getvalue(),
+            content_type="text/csv; charset=utf-8",
+        )
+    else:
+        buffer = BytesIO()
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=landscape(A4),
+            rightMargin=24,
+            leftMargin=24,
+            topMargin=24,
+            bottomMargin=24,
+            title=f"Export — {ENTITY_CONFIG[entity]['plural']}",
+        )
+        styles = getSampleStyleSheet()
+        header_style = ParagraphStyle(
+            "ExportHeader",
+            parent=styles["BodyText"],
+            fontName="Helvetica-Bold",
+            textColor=colors.white,
+        )
+        table_data = [
+            [Paragraph(escape(str(value)), header_style) for value in headers]
+        ]
+        table_data.extend(
+            [
+                Paragraph(escape(str(value or "—")), styles["BodyText"])
+                for value in row
+            ]
+            for row in rows
+        )
+        table = Table(
+            table_data,
+            repeatRows=1,
+            colWidths=[document.width / len(headers)] * len(headers),
+        )
+        table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#18324b")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    (
+                        "ROWBACKGROUNDS",
+                        (0, 1),
+                        (-1, -1),
+                        [colors.white, colors.HexColor("#f1f5f9")],
+                    ),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        document.build([table])
+        response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
 def crud_placeholder(request, entity, action, pk=None):
     config = ENTITY_CONFIG.get(entity)
     if config is None or action not in ACTION_LABELS:
@@ -669,32 +885,32 @@ def crud_placeholder(request, entity, action, pk=None):
     }
 
     if action == "list":
-        queryset = _entity_queryset(entity)
-        search = request.GET.get("q", "").strip()
-        selected_status = request.GET.get("status", "")
-        if search:
-            if entity == "events":
-                queryset = queryset.filter(
-                    Q(title__icontains=search)
-                    | Q(description__icontains=search)
-                    | Q(location__icontains=search)
-                    | Q(category__icontains=search)
-                )
-            elif entity == "activities":
-                queryset = queryset.filter(Q(title__icontains=search) | Q(event__title__icontains=search))
-            elif entity == "speakers":
-                queryset = queryset.filter(
-                    Q(name__icontains=search)
-                    | Q(organization__icontains=search)
-                    | Q(expertise__icontains=search)
-                )
-        if entity == "events" and selected_status in Event.Status.values:
-            queryset = queryset.filter(status=selected_status)
+        queryset, search, selected_status, selected_sort = _entity_list_queryset(
+            entity,
+            request.GET,
+        )
+        page_obj = Paginator(queryset, 20).get_page(request.GET.get("page"))
+        export_params = request.GET.copy()
+        export_params.pop("page", None)
+        filter_query = export_params.urlencode()
+        export_urls = {
+            export_format: reverse(
+                "events_program:entity_export",
+                args=[entity, export_format],
+            )
+            + (f"?{filter_query}" if filter_query else "")
+            for export_format in ("csv", "pdf")
+        }
         context.update(
-            objects=queryset,
+            objects=page_obj.object_list,
+            page_obj=page_obj,
             search=search,
             selected_status=selected_status,
+            selected_sort=selected_sort,
+            sort_choices=tuple(ENTITY_SORT_OPTIONS[entity].items()),
             status_choices=Event.Status.choices if entity == "events" else (),
+            filter_query=filter_query,
+            export_urls=export_urls,
             page_title=config["plural"],
         )
         return render(request, "events_program/list.html", context)

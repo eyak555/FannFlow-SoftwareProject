@@ -5,6 +5,8 @@
     <div><h1>{{ page_title }}</h1><p class="lede">Consultez et gérez les éléments du programme.</p></div>
     <div class="page-header__actions">
       <a class="btn btn-primary" href="{% url 'events_program:entity_create' entity_slug %}">Ajouter</a>
+      <a class="btn btn-secondary" href="{{ export_urls.csv }}">Télécharger CSV</a>
+      <a class="btn btn-secondary" href="{{ export_urls.pdf }}">Télécharger PDF</a>
       <a class="btn btn-secondary" href="{% url 'events_program:home' %}">Tableau de bord</a>
     </div>
   </header>
@@ -19,6 +21,10 @@
         <select name="status"><option value="">Tous les statuts</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if selected_status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
       </label>
     {% endif %}
+    <label class="event-search__field">
+      <span class="visually-hidden">Trier par</span>
+      <select name="sort" aria-label="Trier par">{% for value, option in sort_choices %}<option value="{{ value }}"{% if selected_sort == value %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
+    </label>
     <button class="event-search__submit" type="submit">Filtrer</button>
   </form>
 
@@ -67,4 +73,11 @@
       </tbody>
     </table>
   </div>
+  {% if page_obj.paginator.num_pages > 1 %}
+    <nav class="pagination" aria-label="Pagination">
+      <span>Page {{ page_obj.number }} sur {{ page_obj.paginator.num_pages }} ({{ page_obj.paginator.count }} résultats)</span>
+      {% if page_obj.has_previous %}<a class="btn btn-secondary" href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Précédent</a>{% endif %}
+      {% if page_obj.has_next %}<a class="btn btn-secondary" href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Suivant</a>{% endif %}
+    </nav>
+  {% endif %}
 {% endblock %}
