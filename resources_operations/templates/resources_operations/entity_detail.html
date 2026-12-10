@@ -6,6 +6,13 @@
 {% block content %}
   {% include "resources_operations/components/navigation.html" %}
   {{ block.super }}
+  {% if venue_map_url %}
+    <section class="operations-panel" aria-labelledby="venue-map">
+      <h2 id="venue-map">Carte du lieu</h2>
+      <iframe class="operations-map" src="{{ venue_map_url }}"
+              title="Localisation de {{ object.name }} sur OpenStreetMap" loading="lazy"></iframe>
+    </section>
+  {% endif %}
   {% if entity.slug == "venues" %}
     <section class="operations-panel" aria-labelledby="venue-compatibility">
       <h2 id="venue-compatibility">Adéquation avec un événement</h2>

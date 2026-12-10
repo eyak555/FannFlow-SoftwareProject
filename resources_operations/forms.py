@@ -118,6 +118,10 @@ class ResourceAllocationForm(FannFlowModelForm):
 
 
 class AllocationPlanningForm(EventSelectionForm):
+    class Priority:
+        COST = "cost"
+        START = "start"
+
     resource_type = forms.ChoiceField(label="Type de ressource")
     quantity = forms.IntegerField(label="Quantité nécessaire", min_value=1)
     start_time = forms.DateTimeField(label="Début souhaité", widget=LocalDateTimeInput())
@@ -125,6 +129,10 @@ class AllocationPlanningForm(EventSelectionForm):
     latest_start = forms.DateTimeField(
         label="Dernier début acceptable", widget=LocalDateTimeInput(), required=False,
         help_text="Indiquez une date limite pour chercher un autre créneau de même durée.",
+    )
+    priority = forms.ChoiceField(
+        label="Priorité de recherche", required=False, initial=Priority.COST,
+        choices=((Priority.COST, "Coût le plus bas"), (Priority.START, "Début le plus tôt")),
     )
 
     def __init__(self, *args, **kwargs):

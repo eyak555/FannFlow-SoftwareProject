@@ -92,6 +92,13 @@
 .operations-status--warning { color: #7E3C13; background: #FFF1E3; }
 .operations-status--upcoming { color: #234D79; background: #EAF2FC; }
 .operations-map-link { display: block; margin-top: 5px; }
+.operations-map {
+  display: block;
+  width: 100%;
+  height: clamp(260px, 48vh, 420px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
 .operations-pagination { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
 .operations-nav ~ .page-header h1,
 .operations-nav ~ .detail dd { overflow-wrap: anywhere; }

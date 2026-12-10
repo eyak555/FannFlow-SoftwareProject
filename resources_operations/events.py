@@ -9,6 +9,7 @@ class PlanningEvent:
     minimum_surface: Decimal | None = None
     parking_spaces: int = 0
     needs_accessibility: bool = False
+    venue_id: int | None = None
     venue_name: str | None = None
 
     @property
@@ -20,11 +21,13 @@ def planning_events(event_scope):
     events = event_scope.order_by("title", "pk").values_list(
         "pk", "title", "capacity", "operations_requirements__attendees",
         "operations_requirements__minimum_surface", "operations_requirements__parking_spaces",
-        "operations_requirements__needs_accessibility", "operations_requirements__venue__name",
+        "operations_requirements__needs_accessibility", "operations_requirements__venue_id",
+        "operations_requirements__venue__name",
     )
     return {
-        event_id: PlanningEvent(event_id, title, attendees or capacity, surface, parking or 0, bool(pmr), venue)
-        for event_id, title, capacity, attendees, surface, parking, pmr, venue in events
+        event_id: PlanningEvent(event_id, title, attendees or capacity, surface, parking or 0, bool(pmr),
+                                venue_id, venue_name)
+        for event_id, title, capacity, attendees, surface, parking, pmr, venue_id, venue_name in events
     }
 
 

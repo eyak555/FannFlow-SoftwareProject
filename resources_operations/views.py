@@ -1,3 +1,4 @@
+from decimal import Decimal
 from operator import itemgetter
 from urllib.parse import urlencode, urlsplit
 
@@ -220,18 +221,38 @@ class EventRequirementsEditView(OperationsAccessMixin, FormView):
 class AllocationPlanningView(OperationsAccessMixin, TemplateView):
     template_name = "resources_operations/allocation_planning.html"
 
+    def get_planning_form(self):
+        query = self.request.GET
+        if query.keys() == {"event_id"}:
+            selection = EventSelectionForm(query, event_scope=self.event_scope)
+            if selection.is_valid():
+                event_id = selection.cleaned_data["event_id"]
+                event = get_object_or_404(self.event_scope, pk=event_id)
+                initial = {"event_id": event_id}
+                now = timezone.now().replace(second=0, microsecond=0)
+                if event.end_date > now:
+                    initial.update(start_time=max(event.start_date, now), end_time=event.end_date)
+                return AllocationPlanningForm(initial=initial, event_scope=self.event_scope)
+        return AllocationPlanningForm(query or None, event_scope=self.event_scope)
+
     def get_context_data(self, **kwargs):
         self.check_event_parameter(self.request.GET.get("event_id"))
-        form = AllocationPlanningForm(self.request.GET or None, event_scope=self.event_scope)
+        form = self.get_planning_form()
         options = None
         event = None
+        prioritize_start = False
+        requested_start = None
         if form.is_valid():
             data = form.cleaned_data
+            requested_start = data["start_time"]
             event = planning_events(self.event_scope.filter(pk=data["event_id"])).get(data["event_id"])
             options = allocation_options(
-                data["resource_type"], data["quantity"], data["start_time"],
+                data["resource_type"], data["quantity"], requested_start,
                 data["end_time"], data["latest_start"],
             )
+            prioritize_start = data["priority"] == AllocationPlanningForm.Priority.START
+            if prioritize_start:
+                options.sort(key=itemgetter("start"))
             create_url = reverse("resources_operations:entity_create", args=["resource-allocations"])
             for option in options:
                 query = urlencode({
@@ -242,7 +263,8 @@ class AllocationPlanningView(OperationsAccessMixin, TemplateView):
                 })
                 option["url"] = f"{create_url}?{query}"
         return super().get_context_data(
-            page_title="Optimiser une allocation", form=form, options=options, event=event, **kwargs,
+            page_title="Optimiser une allocation", form=form, options=options, event=event,
+            prioritize_start=prioritize_start, requested_start=requested_start, **kwargs,
         )
 
 
@@ -388,9 +410,27 @@ class EntityExportView(EntityListView):
 class EntityDetailView(EntityViewMixin, DetailView):
     template_name = "resources_operations/entity_detail.html"
 
+    def venue_map_url(self):
+        latitude, longitude = self.object.latitude, self.object.longitude
+        if latitude is None or longitude is None:
+            return None
+        width = Decimal("0.006")
+        height = Decimal("0.004")
+        bounds = (
+            max(-180, longitude - width), max(-90, latitude - height),
+            min(180, longitude + width), min(90, latitude + height),
+        )
+        query = urlencode({
+            "bbox": ",".join(map(str, bounds)),
+            "layer": "mapnik",
+            "marker": f"{latitude},{longitude}",
+        })
+        return f"https://www.openstreetmap.org/export/embed.html?{query}"
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(page_title=str(self.object), **kwargs)
         if self.model is Venue:
+            context["venue_map_url"] = self.venue_map_url()
             self.check_event_parameter(self.request.GET.get("event_id"))
             form = EventSelectionForm(
                 self.request.GET if "event_id" in self.request.GET else None, event_scope=self.event_scope,

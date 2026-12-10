@@ -41,6 +41,17 @@ class OperationsPlanningTests(TestCase):
         self.assertTrue(profile.needs_accessibility)
 
         view = self.url("entity_detail", "venues", venue.pk)
+        listing = self.client.get(requirements)
+        self.assertContains(listing, f'href="{view}?event_id={event.pk}"')
+        planner = self.url("allocation_planning")
+        self.assertContains(listing, f'href="{planner}?event_id={event.pk}"')
+        prefilled = self.client.get(planner, {"event_id": event.pk})
+        form = prefilled.context["form"]
+        self.assertFalse(form.is_bound)
+        self.assertEqual(form["event_id"].value(), event.pk)
+        self.assertEqual(form["start_time"].value(), timezone.localtime(event.start_date).replace(tzinfo=None, microsecond=0))
+        self.assertEqual(form["end_time"].value(), timezone.localtime(event.end_date).replace(tzinfo=None, microsecond=0))
+
         response = self.client.get(view, {"event_id": 12})
         self.assertContains(response, "Incompatible", status_code=200)
         self.assertEqual([criterion["status"] for criterion in response.context["criteria"]],
@@ -81,6 +92,13 @@ class OperationsPlanningTests(TestCase):
         self.assertEqual(first["start"], start + duration)
         self.assertEqual(first["end"] - first["start"], duration)
         self.assertEqual(self.client.get(first["url"]).context["form"]["event_id"].value(), "7")
+        self.assertContains(flexible, "Créneau décalé")
+
+        earliest = self.client.get(planner, {
+            **query, "latest_start": (start + duration).isoformat(), "priority": "start",
+        })
+        self.assertEqual([option["resource"] for option in earliest.context["options"]], [premium, self.resource])
+        self.assertContains(earliest, "Les créneaux les plus proches du début souhaité")
 
     def test_usage_and_status_keep_inventory_consistent(self):
         now = timezone.localtime().replace(second=0, microsecond=0)

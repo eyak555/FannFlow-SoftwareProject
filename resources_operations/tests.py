@@ -92,7 +92,10 @@ class ResourceOperationsTests(TestCase):
         venue = Venue.objects.get()
         detail = self.url("detail", slug, venue.pk)
         self.assertRedirects(response, detail)
-        self.assertContains(self.client.get(detail), "mlat=0.000000&amp;mlon=10.181500")
+        response = self.client.get(detail)
+        self.assertContains(response, "mlat=0.000000&amp;mlon=10.181500")
+        self.assertContains(response, "https://www.openstreetmap.org/export/embed.html?")
+        self.assertContains(response, "marker=0.000000%2C10.181500")
 
         update = self.url("update", slug, venue.pk)
         response = self.client.post(update, self.venue_data(capacity=275, accessibility=""))
@@ -106,6 +109,12 @@ class ResourceOperationsTests(TestCase):
         self.assertTrue(Venue.objects.filter(pk=venue.pk).exists())
         self.assertRedirects(self.client.post(delete), self.url("list", slug))
         self.assertEqual(self.client.get(detail).status_code, 404)
+
+    def test_venue_without_coordinates_has_no_map(self):
+        venue = Venue.objects.create(name="Salle intérieure", type="Salle", address="Tunis", capacity=60)
+        response = self.client.get(self.url("detail", "venues", venue.pk))
+        self.assertContains(response, "Non renseignées")
+        self.assertNotContains(response, "openstreetmap.org")
 
     def test_venue_validates_coordinate_pair_and_capacity(self):
         response = self.client.post(

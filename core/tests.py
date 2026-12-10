@@ -86,7 +86,11 @@ class BackOfficeAccessTests(TestCase):
             self.client.force_login(make_user(f"{role}@test.tn", business_role=role))
             for name in self.MODULE_URLS:
                 with self.subTest(role=role, name=name):
-                    self.assertEqual(self.client.get(reverse(name)).status_code, 200)
+                    operations_requires_director = (
+                        name == "resources_operations:home" and role == User.BusinessRole.ORGANIZER
+                    )
+                    expected_status = 403 if operations_requires_director else 200
+                    self.assertEqual(self.client.get(reverse(name)).status_code, expected_status)
 
     def test_auth_pages_stay_public(self):
         for name in ("users_teams:login", "users_teams:register", "users_teams:password_forgotten"):

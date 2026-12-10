@@ -17,7 +17,11 @@
     <section class="operations-panel" aria-labelledby="allocation-options">
       <h2 id="allocation-options">Propositions{% if event %} pour {{ event.name }}{% endif %}</h2>
       {% if options %}
-        <p>Les propositions privilégient le coût total, puis le créneau disponible le plus tôt.</p>
+        {% if prioritize_start %}
+          <p>Les créneaux les plus proches du début souhaité apparaissent en premier.</p>
+        {% else %}
+          <p>Les allocations les moins coûteuses apparaissent en premier.</p>
+        {% endif %}
         <div class="table-wrap">
           <table class="data-table">
             <caption class="visually-hidden">Créneaux disponibles avec la quantité demandée</caption>
@@ -31,10 +35,13 @@
               {% for option in options %}
                 <tr>
                   <th scope="row">{{ option.resource.name }}<span class="operations-table-caption">{{ option.resource.location }}</span></th>
-                  <td>{{ option.start|date:"d/m/Y H:i" }}</td>
+                  <td>
+                    {{ option.start|date:"d/m/Y H:i" }}
+                    {% if option.start > requested_start %}<span class="operations-table-caption">Créneau décalé</span>{% endif %}
+                  </td>
                   <td>{{ option.end|date:"d/m/Y H:i" }}</td>
                   <td>{{ option.available }}</td>
-                  {% if view.is_admin %}<td>{{ option.cost|floatformat:2 }}</td>{% endif %}
+                  {% if view.is_admin %}<td>{{ option.cost|floatformat:2 }} DT</td>{% endif %}
                   <td><a href="{{ option.url }}">Préparer l’allocation</a></td>
                 </tr>
               {% endfor %}
@@ -42,7 +49,7 @@
           </table>
         </div>
       {% else %}
-        <p>Aucune ressource de ce type ne couvre toute la durée et la quantité demandées. Essaie un autre créneau ou une quantité inférieure.</p>
+        <p>Aucune ressource de ce type ne couvre toute la durée et la quantité demandées. Essayez un autre créneau ou une quantité inférieure.</p>
       {% endif %}
     </section>
   {% endif %}
