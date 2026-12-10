@@ -8,10 +8,14 @@ class Registration(models.Model):
     STATUS_PENDING = "pending"
     STATUS_CONFIRMED = "confirmed"
     STATUS_CANCELLED = "cancelled"
+    STATUS_WAITLISTED = "waitlisted"
+    STATUS_OFFERED = "offered"
     STATUS_CHOICES = [
         (STATUS_PENDING, "En attente"),
         (STATUS_CONFIRMED, "Confirmée"),
         (STATUS_CANCELLED, "Annulée"),
+        (STATUS_WAITLISTED, "Sur liste d’attente"),
+        (STATUS_OFFERED, "Place proposée"),
     ]
 
     PAYMENT_PENDING = "pending"
@@ -47,6 +51,11 @@ class Registration(models.Model):
     registration_date = models.DateTimeField(
         auto_now_add=True,
         verbose_name="Date d’inscription",
+    )
+    waitlist_offer_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="Expiration de la proposition",
     )
     status = models.CharField(
         max_length=20,

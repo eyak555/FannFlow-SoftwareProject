@@ -1,3 +1,6 @@
+import logging
+import smtplib
+from datetime import timedelta
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -7,6 +10,102 @@ from django.utils import timezone
 from .models import AccessPoint, Attendance, Registration, Ticket
 
 PROTOTYPE_TICKET_PRICE = Decimal("10.00")
+logger = logging.getLogger(__name__)
+
+
+def event_registration_count(event_id):
+    return (
+        Registration.objects.filter(event_id=event_id)
+        .exclude(
+            status__in=(
+                Registration.STATUS_CANCELLED,
+                Registration.STATUS_WAITLISTED,
+            )
+        )
+        .count()
+    )
+
+
+@transaction.atomic
+def offer_next_waitlisted(event_id, now=None):
+    from events_program.models import Event
+
+    now = now or timezone.now()
+    event = Event.objects.select_for_update().filter(pk=event_id).first()
+    if event is None or event_registration_count(event_id) >= event.capacity:
+        return None
+
+    registration = (
+        Registration.objects.select_for_update()
+        .filter(
+            event_id=event_id,
+            status=Registration.STATUS_WAITLISTED,
+        )
+        .order_by("registration_date", "pk")
+        .first()
+    )
+    if registration is None:
+        return None
+
+    registration.status = Registration.STATUS_OFFERED
+    registration.waitlist_offer_expires_at = now + timedelta(hours=24)
+    registration.save(
+        update_fields=("status", "waitlist_offer_expires_at"),
+    )
+    transaction.on_commit(
+        lambda registration_id=registration.pk: _send_waitlist_offer_notification(
+            registration_id
+        )
+    )
+    return registration
+
+
+def process_expired_waitlist_offers(now=None):
+    now = now or timezone.now()
+    expired_ids = list(
+        Registration.objects.filter(
+            status=Registration.STATUS_OFFERED,
+            waitlist_offer_expires_at__lte=now,
+        )
+        .order_by("waitlist_offer_expires_at", "pk")
+        .values_list("pk", flat=True)
+    )
+    expired_count = 0
+    for registration_id in expired_ids:
+        with transaction.atomic():
+            registration = (
+                Registration.objects.select_for_update()
+                .filter(
+                    pk=registration_id,
+                    status=Registration.STATUS_OFFERED,
+                    waitlist_offer_expires_at__lte=now,
+                )
+                .first()
+            )
+            if registration is None:
+                continue
+            event_id = registration.event_id
+            registration.status = Registration.STATUS_CANCELLED
+            registration.waitlist_offer_expires_at = None
+            registration.save(
+                update_fields=("status", "waitlist_offer_expires_at"),
+            )
+            sync_registration_tickets(registration)
+            offer_next_waitlisted(event_id, now=now)
+            expired_count += 1
+    return expired_count
+
+
+def _send_waitlist_offer_notification(registration_id):
+    from .notifications import send_waitlist_offer_email
+
+    try:
+        send_waitlist_offer_email(registration_id)
+    except (OSError, smtplib.SMTPException):
+        logger.exception(
+            "Could not send the waitlist offer for registration %s.",
+            registration_id,
+        )
 
 
 def ticket_category_for_registration(registration):
@@ -85,10 +184,16 @@ def confirm_participant_registration(registration_id, user):
     )
 
     if (
-        registration.status != Registration.STATUS_PENDING
+        registration.status
+        not in (Registration.STATUS_PENDING, Registration.STATUS_OFFERED)
         or registration.payment_status != Registration.PAYMENT_PENDING
     ):
         raise ValidationError("Cette inscription n’est plus en attente de confirmation.")
+    if registration.status == Registration.STATUS_OFFERED and (
+        registration.waitlist_offer_expires_at is None
+        or registration.waitlist_offer_expires_at <= timezone.now()
+    ):
+        raise ValidationError("Le délai de cette proposition de place est expiré.")
 
     tickets = list(
         Ticket.objects.select_for_update()
@@ -107,7 +212,10 @@ def confirm_participant_registration(registration_id, user):
         if payment_required
         else Registration.PAYMENT_NOT_REQUIRED
     )
-    registration.save(update_fields=["status", "payment_status"])
+    registration.waitlist_offer_expires_at = None
+    registration.save(
+        update_fields=("status", "payment_status", "waitlist_offer_expires_at"),
+    )
     sync_registration_tickets(registration)
     return registration
 

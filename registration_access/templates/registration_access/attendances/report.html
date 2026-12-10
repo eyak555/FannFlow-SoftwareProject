@@ -1,0 +1,59 @@
+{% extends "core/base.html" %}
+
+{% block content %}
+<header class="page-header registration-heading">
+  <div>
+    <p class="eyebrow">Suivi des présences</p>
+    <h1>Rapport par événement</h1>
+    <p class="lede">Synthèse des entrées, sorties et participants actuellement sur place.</p>
+  </div>
+  <div class="page-header__actions">
+    <a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}">Retour aux présences</a>
+  </div>
+</header>
+
+<section class="registration-stats" aria-label="Résumé des présences">
+  <article class="registration-stat registration-stat--total">
+    <span class="registration-stat__icon" aria-hidden="true">↘</span>
+    <div><p>Entrées enregistrées</p><strong>{{ report_totals.entered }}</strong></div>
+  </article>
+  <article class="registration-stat registration-stat--paid">
+    <span class="registration-stat__icon" aria-hidden="true">↗</span>
+    <div><p>Sorties enregistrées</p><strong>{{ report_totals.exited }}</strong></div>
+  </article>
+  <article class="registration-stat registration-stat--confirmed">
+    <span class="registration-stat__icon" aria-hidden="true">✓</span>
+    <div><p>Actuellement sur place</p><strong>{{ report_totals.on_site }}</strong></div>
+  </article>
+</section>
+
+<section class="registration-table-panel" aria-label="Rapport de présence par événement">
+  <div class="registration-table-heading">
+    <div><h2>Événements</h2><p>{{ report_rows|length }} événement{{ report_rows|length|pluralize:"s" }}</p></div>
+  </div>
+  <div class="table-wrap registration-table-wrap">
+    <table class="data-table registration-table">
+      <thead>
+        <tr>
+          <th scope="col">Événement</th>
+          <th scope="col">Entrées</th>
+          <th scope="col">Sorties</th>
+          <th scope="col">Sur place</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in report_rows %}
+          <tr>
+            <td><strong>{{ row.event_title }}</strong><small>Événement {{ row.event_id }}</small></td>
+            <td>{{ row.entered }}</td>
+            <td>{{ row.exited }}</td>
+            <td>{{ row.on_site }}</td>
+          </tr>
+        {% empty %}
+          <tr><td class="empty-cell" colspan="4">Aucun événement à afficher.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

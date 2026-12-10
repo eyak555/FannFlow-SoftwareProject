@@ -1,2 +1,7 @@
 Django==5.2.19
 qrcode==8.2
+<<<<<<< Updated upstream
+=======
+Pillow>=11.0
+reportlab>=4.2,<5
+>>>>>>> Stashed changes

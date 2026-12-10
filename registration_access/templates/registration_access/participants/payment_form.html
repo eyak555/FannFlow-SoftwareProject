@@ -5,6 +5,9 @@
   <p class="eyebrow">Confirmation du billet</p>
   <h1>{% if payment_required %}Paiement du billet{% else %}Confirmation du billet gratuit{% endif %}</h1>
   <p class="page-intro">Événement {{ registration.event_id }} · {{ registration.get_ticket_type_display }}</p>
+  {% if registration.status == "offered" %}
+    <p class="hint">Cette place vous est réservée jusqu’au {{ waitlist_offer_expires_at|date:"d/m/Y à H:i" }}.</p>
+  {% endif %}
 
   <dl class="detail-grid">
     {% for ticket in tickets %}
@@ -44,7 +47,7 @@
       {{ form.as_p }}
     {% endif %}
     <div class="form-actions">
-      <button class="btn btn-primary" type="submit">{% if payment_required %}Simuler le paiement{% else %}Confirmer mon billet{% endif %}</button>
+      <button class="btn btn-primary" type="submit">{% if registration.status == "offered" and payment_required %}Accepter et payer{% elif registration.status == "offered" %}Accepter la place{% elif payment_required %}Simuler le paiement{% else %}Confirmer mon billet{% endif %}</button>
       <a class="btn btn-secondary" href="{% url 'registration_access:my_tickets' %}">Retour à mes billets</a>
     </div>
   </form>

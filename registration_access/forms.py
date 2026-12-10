@@ -4,12 +4,30 @@ from django import forms
 
 from core.forms import FannFlowFormMixin, FannFlowModelForm
 from .models import AccessPoint, Attendance, Registration, Ticket
+from .services import event_registration_count
 
 
+<<<<<<< Updated upstream
+=======
+def validate_event_registration(event, user=None, allow_waitlist=False):
+    from events_program.models import Event
+
+    if event.status != Event.Status.PUBLISHED:
+        raise ValidationError("Les inscriptions ne sont ouvertes que pour un événement publié.")
+    if event.registration_deadline <= timezone.now():
+        raise ValidationError("La période d’inscription à cet événement est terminée.")
+    age_error = event.age_access_error(user)
+    if age_error:
+        raise ValidationError(age_error)
+    if not allow_waitlist and event_registration_count(event.pk) >= event.capacity:
+        raise ValidationError("La capacité maximale de cet événement est atteinte.")
+
+
+>>>>>>> Stashed changes
 class RegistrationForm(FannFlowModelForm):
     class Meta:
         model = Registration
-        exclude = ("registration_date",)
+        exclude = ("registration_date", "waitlist_offer_expires_at")
         error_messages = {
             "user": {
                 "required": "Veuillez sélectionner un participant.",
@@ -25,6 +43,16 @@ class RegistrationForm(FannFlowModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["event_id"].widget.attrs["min"] = 1
+        internal_statuses = {
+            Registration.STATUS_WAITLISTED,
+            Registration.STATUS_OFFERED,
+        }
+        self.fields["status"].choices = [
+            choice
+            for choice in self.fields["status"].choices
+            if choice[0] not in internal_statuses
+            or choice[0] == self.instance.status
+        ]
 
     def clean(self):
         cleaned_data = super().clean()
@@ -85,6 +113,11 @@ class RegistrationForm(FannFlowModelForm):
 
 
 class ParticipantRegistrationForm(FannFlowModelForm):
+    join_waitlist = forms.BooleanField(
+        required=False,
+        label="Me placer sur la liste d’attente si l’événement est complet",
+    )
+
     class Meta:
         model = Registration
         fields = ("event_id", "ticket_type")
@@ -103,7 +136,50 @@ class ParticipantRegistrationForm(FannFlowModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+<<<<<<< Updated upstream
         self.fields["event_id"].widget.attrs["min"] = 1
+=======
+        self.user = user
+        from events_program.models import Event
+
+        self.fields["event_id"] = forms.ModelChoiceField(
+            queryset=Event.objects.filter(status=Event.Status.PUBLISHED).order_by(
+                "start_date",
+                "title",
+            ),
+            label="Événement",
+            empty_label="Choisissez un événement",
+            error_messages={
+                "required": "Veuillez choisir un événement.",
+                "invalid_choice": "Choisissez un événement valide.",
+            },
+        )
+        self.fields["event_id"].label_from_instance = event_registration_label
+
+    def clean_event_id(self):
+        event = self.cleaned_data["event_id"]
+        allow_waitlist = self.fields["join_waitlist"].widget.value_from_datadict(
+            self.data,
+            self.files,
+            "join_waitlist",
+        )
+        validate_event_registration(
+            event,
+            self.user,
+            allow_waitlist=allow_waitlist,
+        )
+        return event.pk
+
+
+def event_registration_label(event):
+    start_date = timezone.localtime(event.start_date).strftime("%d/%m/%Y")
+    standard_price = "Gratuit" if event.ticket_price == 0 else f"{event.ticket_price} DT"
+    vip_price = "Gratuit" if event.vip_ticket_price == 0 else f"{event.vip_ticket_price} DT"
+    return (
+        f"{event.title} — {start_date} · "
+        f"Standard : {standard_price} · VIP : {vip_price}"
+    )
+>>>>>>> Stashed changes
 
 
 class PrototypePaymentForm(forms.Form):

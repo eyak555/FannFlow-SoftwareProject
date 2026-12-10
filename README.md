@@ -35,6 +35,9 @@ python manage.py runserver
 - Les présences existantes sont conservées lors de la migration : chaque ancien nom de porte devient un point d’accès pour l’événement concerné. Son lieu est « À préciser » et sa capacité est initialisée au nombre de personnes encore présentes (au minimum 1) ; vérifiez et ajustez ces points après migration.
 - Le module Événements ne contient pas encore de modèle `Event`. Les deux champs `event_id` restent donc des identifiants numériques temporaires ; une vraie clé étrangère sera à ajouter lors de l’intégration des modules.
 - L’écran de contrôle permet de saisir le code billet lu par un scanner externe ; l’accès caméra et la lecture automatique ne sont pas inclus.
+- Quand un événement est complet, un participant peut rejoindre la file d’attente. Une annulation propose la place au premier inscrit pendant 24 heures ; après expiration, la proposition passe automatiquement à la personne suivante.
+- Le participant reçoit le billet PDF avec son QR code après confirmation. En mode `DEBUG`, les e-mails sont affichés dans la console ; pour l’envoi SMTP, configurez `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` et `SITE_URL` dans l’environnement, sans enregistrer de secrets dans le dépôt.
+- Le traitement des offres expirées s’exécute lors de l’accès aux pages d’inscription/billets et via `python manage.py process_waitlist_offers`. Pour respecter les délais même sans visites, planifiez cette commande périodiquement avec le Planificateur de tâches Windows.
 
 ## Ajouter un CRUD dans une branche
 
