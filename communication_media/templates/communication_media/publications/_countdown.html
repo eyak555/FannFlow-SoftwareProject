@@ -1,0 +1,6 @@
+{# Compte à rebours d'une publication programmée. Variable : item. #}
+{% if item.is_upcoming %}
+  <span class="cm-countdown">· diffusion dans {{ item.publication_date|timeuntil }}</span>
+{% elif item.is_overdue %}
+  <span class="cm-countdown cm-countdown--late">· date dépassée : vérifiez si elle a été diffusée</span>
+{% endif %}

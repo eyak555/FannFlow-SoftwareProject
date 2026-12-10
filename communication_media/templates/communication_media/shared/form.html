@@ -29,6 +29,15 @@
           <li>{{ error }}</li>
         {% endfor %}
       </ul>
+      {% if form.suggested_slot %}
+        {# Créneau libre proposé par la règle « 1 heure entre deux publications ». #}
+        <button type="button" class="btn btn-secondary cm-slot-button"
+                data-slot-target="{{ form.publication_date.id_for_label }}"
+                data-slot-value="{{ form.suggested_slot|date:'Y-m-d\TH:i' }}">
+          <i data-lucide="calendar-check" aria-hidden="true"></i>
+          Utiliser le créneau du {{ form.suggested_slot|date:"d/m/Y à H:i" }}
+        </button>
+      {% endif %}
     </div>
   {% endif %}
 
@@ -45,6 +54,9 @@
 {% block extra_js %}
   {% if form.fields.communications or form.fields.media %}
     {% load static %}<script src="{% static 'communication_media/js/event_choices.js' %}" defer></script>
+  {% endif %}
+  {% if form.suggested_slot %}
+    {% load static %}<script src="{% static 'communication_media/js/slot_suggestion.js' %}" defer></script>
   {% endif %}
 {% endblock %}
 

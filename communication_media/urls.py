@@ -41,5 +41,8 @@ urlpatterns = [
     path("media/<int:pk>/fichier/", views.media_file, name="media_file"),
     *entity_patterns(views.PRESS_KIT_CRUD),
     *entity_patterns(views.PUBLICATION_CRUD),
+    path("publications/<int:pk>/annuler/", views.publication_cancel, name="publication_cancel"),
+    path("publications/<int:pk>/dupliquer/", views.publication_duplicate, name="publication_duplicate"),
+    path("communications/<int:pk>/archiver/", views.communication_archive, name="communication_archive"),
     *crud_patterns(views),
 ]

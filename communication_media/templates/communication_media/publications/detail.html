@@ -4,14 +4,36 @@
 
 {% block heading %}Publication {{ item.get_platform_display }}{% endblock %}
 
-{% block subtitle %}Prévue le {{ item.publication_date|date:"j F Y à H:i" }}{% endblock %}
+{% block subtitle %}Prévue le {{ item.publication_date|date:"j F Y à H:i" }} {% include "communication_media/publications/_countdown.html" %}{% endblock %}
 
 {% block badges %}
   <span class="press-badge cm-platform cm-platform--{{ item.platform }}">{{ item.get_platform_display }}</span>
   {% include "communication_media/shared/_status.html" with value=item.status label=item.get_status_display %}
 {% endblock %}
 
+{% block extra_actions %}
+  <form class="cm-inline-form" method="post" action="{% url 'communication_media:publication_duplicate' item.pk %}">
+    {% csrf_token %}
+    <button type="submit" class="btn btn-secondary">
+      <i data-lucide="copy" aria-hidden="true"></i> Dupliquer
+    </button>
+  </form>
+  {% if item.can_be_cancelled %}
+    <form class="cm-inline-form" method="post" action="{% url 'communication_media:publication_cancel' item.pk %}">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-secondary">
+        <i data-lucide="calendar-x" aria-hidden="true"></i> Annuler la publication
+      </button>
+    </form>
+  {% endif %}
+{% endblock %}
+
 {% block body %}
+  {% if item.status == "publiee" %}
+    <p class="hint cm-rule-note">Publication déjà en ligne : elle ne peut plus être annulée depuis FannFlow.</p>
+  {% elif item.status == "annulee" %}
+    <p class="hint cm-rule-note">Publication annulée : elle ne sera pas diffusée.</p>
+  {% endif %}
   <section aria-labelledby="contenu-titre">
     <h2 class="press-section-title" id="contenu-titre">Contenu</h2>
     <div class="cm-text">{{ item.content|linebreaks }}</div>

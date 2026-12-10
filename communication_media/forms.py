@@ -77,7 +77,22 @@ class MediaContactForm(FannFlowModelForm):
         return name
 
     def clean_email(self):
-        return self.cleaned_data.get("email", "").strip().lower()
+        email = self.cleaned_data.get("email", "").strip().lower()
+        # Règle métier : pas deux contacts avec la même adresse e-mail, sinon
+        # le même journaliste recevrait les communiqués en double.
+        if email:
+            existing = (
+                MediaContact.objects.filter(email__iexact=email)
+                .exclude(pk=self.instance.pk)
+                .first()
+            )
+            if existing:
+                raise forms.ValidationError(
+                    f"Cette adresse e-mail est déjà utilisée par le contact « {existing.name} ». "
+                    "Modifiez ce contact au lieu d’en créer un second.",
+                    code="duplicate",
+                )
+        return email
 
     def clean_phone(self):
         return " ".join(self.cleaned_data.get("phone", "").split())
@@ -259,6 +274,14 @@ class CommunicationForm(ModuleForm):
             self.add_error(
                 "publication_date", "Indiquez la date de publication d’un contenu publié."
             )
+        # Même règle que le bouton « Archiver » : passer en « Archivé » n'est
+        # possible que depuis « Publié » (ou en restant archivé).
+        previous = self.instance.status if self.instance.pk else None
+        if cleaned.get("status") == Communication.Status.ARCHIVED and previous not in (
+            Communication.Status.PUBLISHED,
+            Communication.Status.ARCHIVED,
+        ):
+            self.add_error("status", Communication.ONLY_PUBLISHED_CAN_BE_ARCHIVED)
         event = cleaned.get("event")
         if event and self.event_changed():
             if self.instance.media.exclude(event=event).exists():
@@ -446,7 +469,7 @@ class PressKitForm(ModuleForm):
         help_texts = {
             "title": "Exemple : Dossier de presse — Festival des Arts 2026.",
             "description": "Présentation, angles proposés aux journalistes, contacts utiles.",
-            "communications": "Facultatif. Seules les communications de l’événement choisi sont acceptées.",
+            "communications": "Facultatif. Seules les communications validées ou publiées de l’événement choisi sont acceptées.",
             "media": "Facultatif. Seuls les médias de l’événement choisi sont acceptés.",
         }
         error_messages = {
@@ -478,7 +501,7 @@ class PressKitForm(ModuleForm):
         ).order_by("title")
         self.fields["media"].queryset = Media.objects.select_related("event").order_by("name")
         self.fields["communications"].label_from_instance = lambda c: (
-            f"{c.title} — {c.get_type_display()}"
+            f"{c.title} — {c.get_type_display()} · {c.get_status_display()}"
         )
         self.fields["media"].label_from_instance = lambda m: (
             f"{m.name} — {m.get_media_type_display()} ({m.format})"
@@ -492,6 +515,23 @@ class PressKitForm(ModuleForm):
 
     def clean(self):
         cleaned = super().clean()
+        # Règle métier : un dossier remis aux journalistes ne contient pas de
+        # brouillon. Seules les communications validées, publiées ou archivées
+        # sont acceptées.
+        drafts = [
+            c for c in cleaned.get("communications") or []
+            if c.status == Communication.Status.DRAFT
+        ]
+        if drafts:
+            names = ", ".join(f"« {c.title} »" for c in drafts[:3])
+            several = len(drafts) > 1
+            verb = "sont encore des brouillons" if several else "est encore un brouillon"
+            self.add_error(
+                "communications",
+                f"Sélection refusée : {names} {verb}. Un dossier de presse ne contient "
+                "que des communications validées ou publiées : "
+                f"validez-{'les' if several else 'la'} d’abord.",
+            )
         event = cleaned.get("event")
         if not event:
             return cleaned
@@ -529,6 +569,7 @@ class PublicationForm(ModuleForm):
         help_texts = {
             "content": "280 caractères maximum pour X, 5 000 pour les autres plateformes.",
             "status": "« Programmée » exige une date future ; « Publiée », une date passée ou actuelle.",
+            "publication_date": "1 heure minimum entre deux publications sur la même plateforme.",
         }
         error_messages = {
             "platform": {
@@ -585,6 +626,14 @@ class PublicationForm(ModuleForm):
             else True
         )
         status_changed = original is None or original.status != status
+        if (
+            original
+            and original.status == Publication.Status.PUBLISHED
+            and status == Publication.Status.CANCELLED
+        ):
+            # Même règle que le bouton « Annuler la publication » de la fiche.
+            self.add_error("status", Publication.PUBLISHED_CANNOT_BE_CANCELLED)
+            return cleaned
         if date and status and (date_changed or status_changed):
             now = timezone.now()
             if status == Publication.Status.SCHEDULED and date <= now:
@@ -597,4 +646,33 @@ class PublicationForm(ModuleForm):
                     "Une publication publiée ne peut pas avoir une date future : "
                     "choisissez le statut « Programmée ».",
                 )
+        platform_changed = original is None or original.platform != platform
+        if (
+            status == Publication.Status.SCHEDULED
+            and platform
+            and date
+            and "publication_date" not in self.errors
+            and (date_changed or status_changed or platform_changed)
+        ):
+            self._check_free_slot(platform, date, original)
         return cleaned
+
+    # Créneau proposé quand la date choisie est refusée (bouton « Utiliser ce créneau »).
+    suggested_slot = None
+
+    def _check_free_slot(self, platform, date, original):
+        """Règle : 1 heure minimum entre deux publications sur la même plateforme."""
+        exclude_pk = original.pk if original else None
+        conflict = Publication.slot_conflict(platform, date, exclude_pk)
+        if conflict is None:
+            return
+        self.suggested_slot = Publication.next_free_slot(platform, date, exclude_pk)
+        taken = timezone.localtime(conflict.publication_date)
+        free = timezone.localtime(self.suggested_slot)
+        self.add_error(
+            "publication_date",
+            f"Créneau déjà pris : une publication {Publication.Platform(platform).label} "
+            f"est {conflict.get_status_display().lower()} le {taken:%d/%m/%Y à %H:%M}. "
+            "Laissez au moins 1 heure entre deux publications sur la même plateforme. "
+            f"Prochain créneau libre : {free:%d/%m/%Y à %H:%M}.",
+        )

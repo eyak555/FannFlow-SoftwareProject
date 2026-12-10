@@ -1,7 +1,7 @@
 {% extends "core/layouts/list.html" %}
 {% load static %}
 
-{% block extra_css %}<link rel="stylesheet" href="{% static 'communication_media/css/press_directory.css' %}">{% endblock %}
+{% block extra_css %}{% include "communication_media/shared/_css.html" %}{% endblock %}
 
 {% block content %}
   <div class="press-directory">
@@ -15,6 +15,13 @@
 {% endblock %}
 
 {% block filters %}
+  {% if contacts or not sort_is_default %}
+    <form class="cm-filter" method="get" aria-label="Trier l’annuaire">
+      {% include "communication_media/shared/_sort_select.html" %}
+      <button type="submit" class="btn btn-secondary">Appliquer</button>
+      {% if not sort_is_default %}<a class="text-link" href="{% url 'communication_media:media_contact_list' %}">Réinitialiser</a>{% endif %}
+    </form>
+  {% endif %}
   {% if page_obj %}
     <p class="press-count">
       <span class="data">{{ page_obj.paginator.count }}</span>

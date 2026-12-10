@@ -6,7 +6,23 @@
 
 {% block badges %}{% include "communication_media/shared/_status.html" with value=item.status label=item.get_status_display %}{% endblock %}
 
+{% block extra_actions %}
+  {% if item.can_be_archived %}
+    <form class="cm-inline-form" method="post" action="{% url 'communication_media:communication_archive' item.pk %}">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-secondary">
+        <i data-lucide="archive" aria-hidden="true"></i> Archiver
+      </button>
+    </form>
+  {% endif %}
+{% endblock %}
+
 {% block body %}
+  {% if item.status == "brouillon" or item.status == "valide" %}
+    <p class="hint cm-rule-note">Pas encore publiée : l’archivage sera possible une fois la communication publiée.</p>
+  {% elif item.status == "archive" %}
+    <p class="hint cm-rule-note">Communication archivée : elle reste consultable dans l’historique.</p>
+  {% endif %}
   <section aria-labelledby="contenu-titre">
     <h2 class="press-section-title" id="contenu-titre">Contenu</h2>
     <div class="cm-text" {% if item.language == "ar" %}dir="rtl" lang="ar"{% else %}lang="{{ item.language }}"{% endif %}>{{ item.content|linebreaks }}</div>
@@ -30,6 +46,8 @@
       {% endif %}
     {% endwith %}
   </section>
+
+  {% include "communication_media/shared/_press_kits_using.html" %}
 {% endblock %}
 
 {% block meta %}

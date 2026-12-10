@@ -794,8 +794,9 @@ class EventConsistencyTests(TemporaryMediaRootMixin, ManagementTestCase):
 
     def setUp(self):
         super().setUp()
-        self.comm = Communication.objects.create(title="Communique festival", content="Texte", event=self.event)
-        self.other_comm = Communication.objects.create(title="Communique cinema", content="Texte", event=self.other_event)
+        # Communications validées : un brouillon n'entre pas dans un dossier de presse.
+        self.comm = Communication.objects.create(title="Communique festival", content="Texte", status="valide", event=self.event)
+        self.other_comm = Communication.objects.create(title="Communique cinema", content="Texte", status="valide", event=self.other_event)
         self.media = Media.objects.create(name="Affiche festival", media_type="image", file=png(), event=self.event)
         self.other_media = Media.objects.create(name="Affiche cinema", media_type="image", file=png(), event=self.other_event)
 
@@ -884,3 +885,506 @@ class SeedCommandSafetyTests(TestCase):
             with self.assertRaises(CommandError):
                 call_command("seed_communication_media")
         self.assertFalse(Communication.objects.exists())
+
+
+# ===========================================================================
+# Règles métier ajoutées : annulation d'une publication, suppression
+# bloquée par un dossier de presse, tri des listes
+# ===========================================================================
+
+
+class PublicationCancelTests(ManagementTestCase):
+    """Bouton « Annuler la publication » : seule une publication programmée
+    passe en « Annulée » ; une publication déjà en ligne est refusée."""
+
+    def make_publication(self, status, days):
+        return Publication.objects.create(
+            platform="instagram",
+            content="J-7 avant le Festival des Arts !",
+            publication_date=timezone.now() + timedelta(days=days),
+            status=status,
+            event=self.event,
+        )
+
+    def cancel_url(self, item):
+        return reverse("communication_media:publication_cancel", args=[item.pk])
+
+    def test_scheduled_publication_is_cancelled(self):
+        item = self.make_publication("programmee", days=7)
+        detail = self.client.get(item.get_absolute_url())
+        self.assertContains(detail, "Annuler la publication")
+        self.assertContains(detail, self.cancel_url(item))
+
+        response = self.client.post(self.cancel_url(item), follow=True)
+        self.assertRedirects(response, item.get_absolute_url())
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.CANCELLED)
+        self.assertContains(response, "a été annulée : elle ne sera pas diffusée")
+        self.assertContains(response, "cm-status--annulee")
+        self.assertNotContains(response, "Annuler la publication")
+
+    def test_published_publication_cannot_be_cancelled(self):
+        item = self.make_publication("publiee", days=-1)
+        detail = self.client.get(item.get_absolute_url())
+        self.assertNotContains(detail, "Annuler la publication")
+        self.assertContains(detail, "elle ne peut plus être annulée")
+
+        response = self.client.post(self.cancel_url(item), follow=True)
+        self.assertRedirects(response, item.get_absolute_url())
+        self.assertContains(response, "Cette publication est déjà en ligne")
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.PUBLISHED)
+
+    def test_draft_and_cancelled_publications_are_refused(self):
+        for status, message in (
+            ("brouillon", "Seule une publication programmée peut être annulée"),
+            ("annulee", "Cette publication est déjà annulée"),
+        ):
+            with self.subTest(status=status):
+                item = self.make_publication(status, days=7)
+                response = self.client.post(self.cancel_url(item), follow=True)
+                self.assertContains(response, message)
+                item.refresh_from_db()
+                self.assertEqual(item.status, status)
+
+    def test_get_changes_nothing(self):
+        item = self.make_publication("programmee", days=7)
+        self.assertEqual(self.client.get(self.cancel_url(item)).status_code, 405)
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.SCHEDULED)
+
+    def test_post_without_csrf_token_is_rejected(self):
+        item = self.make_publication("programmee", days=7)
+        client = self.client_class(enforce_csrf_checks=True)
+        client.force_login(self.staff)
+        self.assertEqual(client.post(self.cancel_url(item)).status_code, 403)
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.SCHEDULED)
+
+    def test_visitor_and_participant_cannot_cancel(self):
+        item = self.make_publication("programmee", days=7)
+        self.client.logout()
+        self.assertEqual(self.client.post(self.cancel_url(item)).status_code, 302)
+        participant = get_user_model().objects.create_user(
+            email="participant@test.tn", password="x", first_name="Y", last_name="P"
+        )
+        self.client.force_login(participant)
+        self.assertEqual(self.client.post(self.cancel_url(item)).status_code, 403)
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.SCHEDULED)
+
+    def test_unknown_publication_returns_404(self):
+        self.assertEqual(
+            self.client.post(reverse("communication_media:publication_cancel", args=[9999])).status_code,
+            404,
+        )
+
+    def edit_status(self, item, status):
+        return self.client.post(
+            reverse("communication_media:publication_update", args=[item.pk]),
+            {
+                "event": self.event.pk,
+                "platform": item.platform,
+                "content": item.content,
+                "publication_date": timezone.localtime(item.publication_date).strftime("%Y-%m-%dT%H:%M"),
+                "status": status,
+            },
+        )
+
+    def test_form_refuses_cancelling_a_published_publication(self):
+        item = self.make_publication("publiee", days=-1)
+        response = self.edit_status(item, "annulee")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("déjà en ligne", response.context["form"].errors["status"][0])
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.PUBLISHED)
+
+    def test_form_still_cancels_a_scheduled_publication(self):
+        item = self.make_publication("programmee", days=7)
+        self.assertEqual(self.edit_status(item, "annulee").status_code, 302)
+        item.refresh_from_db()
+        self.assertEqual(item.status, Publication.Status.CANCELLED)
+
+
+class PressKitDeletionGuardTests(TemporaryMediaRootMixin, ManagementTestCase):
+    """Un média ou une communication inclus dans un dossier de presse ne peut
+    pas être supprimé : il faut d'abord le retirer du dossier."""
+
+    def setUp(self):
+        super().setUp()
+        self.media = Media.objects.create(name="Affiche officielle", media_type="image", file=png(), event=self.event)
+        self.comm = Communication.objects.create(title="Ouverture de la billetterie", content="Texte", event=self.event)
+        self.kit = PressKit.objects.create(title="Dossier Festival 2026", description="Présentation.", event=self.event)
+        self.kit.media.add(self.media)
+        self.kit.communications.add(self.comm)
+
+    def delete_url(self, prefix, item):
+        return reverse(f"communication_media:{prefix}_delete", args=[item.pk])
+
+    def test_confirmation_page_explains_the_refusal(self):
+        response = self.client.get(self.delete_url("media", self.media))
+        self.assertContains(response, "Suppression impossible")
+        self.assertContains(response, "Dossier Festival 2026")
+        self.assertContains(response, self.kit.get_absolute_url())
+        self.assertNotContains(response, "Supprimer définitivement")
+
+    def test_media_in_a_press_kit_is_not_deleted(self):
+        response = self.client.post(self.delete_url("media", self.media), follow=True)
+        self.assertRedirects(response, self.media.get_absolute_url())
+        self.assertContains(response, "Suppression refusée")
+        self.assertContains(response, "Retirez-le d’abord du dossier")
+        self.assertTrue(Media.objects.filter(pk=self.media.pk).exists())
+        self.assertIn(self.media, self.kit.media.all())
+
+    def test_communication_in_a_press_kit_is_not_deleted(self):
+        response = self.client.post(self.delete_url("communication", self.comm), follow=True)
+        self.assertContains(response, "Retirez-la d’abord du dossier")
+        self.assertTrue(Communication.objects.filter(pk=self.comm.pk).exists())
+
+    def test_media_removed_from_the_kit_can_be_deleted(self):
+        self.kit.media.remove(self.media)
+        response = self.client.get(self.delete_url("media", self.media))
+        self.assertContains(response, "Supprimer définitivement")
+        response = self.client.post(self.delete_url("media", self.media), follow=True)
+        self.assertRedirects(response, reverse("communication_media:media_list"))
+        self.assertFalse(Media.objects.filter(pk=self.media.pk).exists())
+
+    def test_free_communication_can_be_deleted(self):
+        free = Communication.objects.create(title="Note interne", content="Texte", event=self.event)
+        self.client.post(self.delete_url("communication", free))
+        self.assertFalse(Communication.objects.filter(pk=free.pk).exists())
+
+    def test_press_kit_itself_stays_deletable(self):
+        self.client.post(self.delete_url("press_kit", self.kit))
+        self.assertFalse(PressKit.objects.filter(pk=self.kit.pk).exists())
+        self.assertTrue(Media.objects.filter(pk=self.media.pk).exists())
+
+    def test_detail_pages_list_the_press_kits(self):
+        for item in (self.media, self.comm):
+            with self.subTest(item=item):
+                response = self.client.get(item.get_absolute_url())
+                self.assertContains(response, "la suppression est bloquée")
+                self.assertContains(response, self.kit.get_absolute_url())
+
+
+class ListSortingTests(TemporaryMediaRootMixin, ManagementTestCase):
+    """``?tri=`` sur les cinq listes, combiné au filtre par événement et à la pagination."""
+
+    def get(self, name, **params):
+        return self.client.get(reverse(f"communication_media:{name}_list"), params)
+
+    def test_directory_sorts_by_name_and_organisation(self):
+        make_contact(name="Zoé Trabelsi", organization="La Presse")
+        make_contact(name="amine Gharbi", organization="")
+        make_contact(name="Mehdi Jaziri", organization="Radio Culture")
+
+        def names(**params):
+            return [c.name for c in self.get("media_contact", **params).context["contacts"]]
+
+        self.assertEqual(names(), ["amine Gharbi", "Mehdi Jaziri", "Zoé Trabelsi"])
+        self.assertEqual(names(tri="nom_desc"), ["Zoé Trabelsi", "Mehdi Jaziri", "amine Gharbi"])
+        # Organisation A → Z, contacts sans organisation en dernier.
+        self.assertEqual(names(tri="organisation"), ["Zoé Trabelsi", "Mehdi Jaziri", "amine Gharbi"])
+        self.assertEqual(names(tri="inconnu"), names())
+
+    def test_sort_select_keeps_the_choice(self):
+        make_contact()
+        response = self.get("media_contact", tri="nom_desc")
+        self.assertContains(response, '<option value="nom_desc" selected>Nom (Z → A)</option>', html=True)
+        self.assertContains(response, "Réinitialiser")
+
+    def test_pagination_keeps_the_sort(self):
+        for index in range(21):
+            make_contact(name=f"Contact {index:02d}")
+        response = self.get("media_contact", tri="nom_desc")
+        self.assertEqual(response.context["contacts"][0].name, "Contact 20")
+        self.assertContains(response, "tri=nom_desc&amp;page=2")
+
+    def test_publications_sort_by_date_within_the_event_filter(self):
+        now = timezone.now()
+        for days, event in ((3, self.event), (1, self.event), (2, self.event), (0, self.other_event)):
+            Publication.objects.create(
+                platform="facebook", content=f"J+{days}", publication_date=now + timedelta(days=days, hours=1),
+                status="programmee", event=event,
+            )
+        response = self.get("publication", evenement=self.event.pk, tri="date_asc")
+        self.assertEqual([p.content for p in response.context["items"]], ["J+1", "J+2", "J+3"])
+        response = self.get("publication", evenement=self.event.pk)
+        self.assertEqual([p.content for p in response.context["items"]], ["J+3", "J+2", "J+1"])
+        self.assertContains(response, f'<option value="{self.event.pk}" selected>', html=False)
+
+    def test_publications_sort_by_status_puts_scheduled_first(self):
+        now = timezone.now()
+        Publication.objects.create(platform="x", content="Publiée", publication_date=now - timedelta(days=1), status="publiee", event=self.event)
+        Publication.objects.create(platform="x", content="Programmée", publication_date=now + timedelta(days=1), status="programmee", event=self.event)
+        items = self.get("publication", tri="statut").context["items"]
+        self.assertEqual([p.content for p in items], ["Programmée", "Publiée"])
+
+    def test_communications_sort_by_title_and_publication_date(self):
+        now = timezone.now()
+        Communication.objects.create(title="Billetterie", content="T", event=self.event, publication_date=now - timedelta(days=2))
+        Communication.objects.create(title="atelier", content="T", event=self.event)
+        Communication.objects.create(title="Clôture", content="T", event=self.event, publication_date=now - timedelta(days=1))
+        titles = lambda **p: [c.title for c in self.get("communication", **p).context["items"]]
+        self.assertEqual(titles(tri="titre"), ["atelier", "Billetterie", "Clôture"])
+        # Sans date de publication : en fin de liste.
+        self.assertEqual(titles(tri="publication"), ["Clôture", "Billetterie", "atelier"])
+
+    def test_media_sort_by_size(self):
+        Media.objects.create(name="Petit", media_type="image", file=png("a.png"), event=self.event)
+        Media.objects.create(name="Grand", media_type="image", file=png("b.png", PNG_BYTES + b"\x00" * 500), event=self.event)
+        names = [m.name for m in self.get("media", tri="taille").context["items"]]
+        self.assertEqual(names, ["Grand", "Petit"])
+
+    def test_press_kits_sort_by_title(self):
+        PressKit.objects.create(title="Zénith", description="D", event=self.event)
+        PressKit.objects.create(title="Affiches", description="D", event=self.event)
+        titles = [k.title for k in self.get("press_kit", tri="titre").context["items"]]
+        self.assertEqual(titles, ["Affiches", "Zénith"])
+
+
+class PublicationSlotTests(ManagementTestCase):
+    """Règle : 1 heure minimum entre deux publications programmées ou publiées
+    sur la même plateforme ; le formulaire propose le prochain créneau libre."""
+
+    def setUp(self):
+        super().setUp()
+        # Créneau de référence : dans 10 jours à 10:00, heure locale.
+        local = timezone.localtime() + timedelta(days=10)
+        self.ten = local.replace(hour=10, minute=0, second=0, microsecond=0)
+        self.taken = self.publish(self.ten)
+
+    def publish(self, when, platform="instagram", status="programmee"):
+        return Publication.objects.create(
+            platform=platform, content="Annonce", publication_date=when, status=status, event=self.event
+        )
+
+    def post(self, when, platform="instagram", status="programmee", item=None):
+        data = {
+            "event": self.event.pk,
+            "platform": platform,
+            "content": "J-10 avant le festival !",
+            "publication_date": timezone.localtime(when).strftime("%Y-%m-%dT%H:%M"),
+            "status": status,
+        }
+        name = "publication_update" if item else "publication_create"
+        args = [item.pk] if item else []
+        return self.client.post(reverse(f"communication_media:{name}", args=args), data)
+
+    def test_same_platform_too_close_is_refused_with_a_suggestion(self):
+        response = self.post(self.ten + timedelta(minutes=30))
+        self.assertEqual(response.status_code, 200)
+        error = response.context["form"].errors["publication_date"][0]
+        self.assertIn("Créneau déjà pris", error)
+        self.assertIn(f"{self.ten:%d/%m/%Y à %H:%M}", error)
+        self.assertIn("Prochain créneau libre", error)
+        self.assertIn(f"{self.ten + timedelta(hours=1):%d/%m/%Y à 11:00}", error)
+        self.assertContains(response, "Utiliser le créneau du")
+        self.assertContains(response, f'data-slot-value="{self.ten:%Y-%m-%d}T11:00"')
+        self.assertEqual(Publication.objects.count(), 1)
+
+    def test_suggestion_skips_every_taken_slot(self):
+        self.publish(self.ten + timedelta(hours=1))
+        response = self.post(self.ten + timedelta(minutes=30))
+        self.assertIn(f"{self.ten:%d/%m/%Y} à 12:00", response.context["form"].errors["publication_date"][0])
+
+    def test_one_hour_gap_is_accepted(self):
+        self.assertEqual(self.post(self.ten + timedelta(hours=1)).status_code, 302)
+        self.assertEqual(Publication.objects.count(), 2)
+
+    def test_other_platform_at_the_same_time_is_accepted(self):
+        self.assertEqual(self.post(self.ten, platform="facebook").status_code, 302)
+
+    def test_draft_and_cancelled_publications_take_no_slot(self):
+        self.assertEqual(self.post(self.ten, status="brouillon").status_code, 302)
+        self.taken.status = Publication.Status.CANCELLED
+        self.taken.save()
+        self.assertEqual(self.post(self.ten + timedelta(minutes=15)).status_code, 302)
+
+    def test_published_publication_also_takes_its_slot(self):
+        past = timezone.now() - timedelta(hours=2)
+        self.publish(past, platform="x", status="publiee")
+        # Une programmation doit être future : on vérifie la règle via le modèle.
+        self.assertIsNotNone(Publication.slot_conflict("x", past + timedelta(minutes=20)))
+
+    def test_editing_a_publication_does_not_conflict_with_itself(self):
+        response = self.post(self.ten + timedelta(minutes=20), item=self.taken)
+        self.assertEqual(response.status_code, 302)
+        self.taken.refresh_from_db()
+        self.assertEqual(timezone.localtime(self.taken.publication_date).minute, 20)
+
+    def test_moving_a_publication_onto_a_taken_slot_is_refused(self):
+        other = self.publish(self.ten + timedelta(hours=3))
+        response = self.post(self.ten + timedelta(minutes=45), item=other)
+        self.assertIn("Créneau déjà pris", response.context["form"].errors["publication_date"][0])
+
+
+class CommunicationArchiveTests(ManagementTestCase):
+    """Bouton « Archiver » : seule une communication publiée est archivée."""
+
+    def make(self, status):
+        return Communication.objects.create(
+            title="Ouverture de la billetterie", content="Texte", status=status,
+            publication_date=timezone.now() - timedelta(days=1), event=self.event,
+        )
+
+    def archive_url(self, item):
+        return reverse("communication_media:communication_archive", args=[item.pk])
+
+    def test_published_communication_is_archived(self):
+        item = self.make("publie")
+        self.assertContains(self.client.get(item.get_absolute_url()), "Archiver")
+        response = self.client.post(self.archive_url(item), follow=True)
+        self.assertRedirects(response, item.get_absolute_url())
+        self.assertContains(response, "a été archivée")
+        item.refresh_from_db()
+        self.assertEqual(item.status, Communication.Status.ARCHIVED)
+
+    def test_draft_and_validated_communications_are_refused(self):
+        for status in ("brouillon", "valide"):
+            with self.subTest(status=status):
+                item = self.make(status)
+                self.assertNotContains(self.client.get(item.get_absolute_url()), self.archive_url(item))
+                response = self.client.post(self.archive_url(item), follow=True)
+                self.assertContains(response, "Seule une communication publiée peut être archivée")
+                item.refresh_from_db()
+                self.assertEqual(item.status, status)
+
+    def test_get_changes_nothing(self):
+        item = self.make("publie")
+        self.assertEqual(self.client.get(self.archive_url(item)).status_code, 405)
+
+    def form_data(self, status):
+        return {
+            "event": self.event.pk, "title": "Billetterie", "type": "communique",
+            "content": "Texte", "language": "fr", "status": status,
+            "publication_date": local_dt(days=-1),
+        }
+
+    def test_form_refuses_archiving_a_draft(self):
+        item = self.make("brouillon")
+        response = self.client.post(
+            reverse("communication_media:communication_update", args=[item.pk]), self.form_data("archive")
+        )
+        self.assertIn("Seule une communication publiée", response.context["form"].errors["status"][0])
+        response = self.client.post(reverse("communication_media:communication_create"), self.form_data("archive"))
+        self.assertIn("status", response.context["form"].errors)
+
+    def test_form_archives_a_published_communication(self):
+        item = self.make("publie")
+        response = self.client.post(
+            reverse("communication_media:communication_update", args=[item.pk]), self.form_data("archive")
+        )
+        self.assertEqual(response.status_code, 302)
+
+
+class PublicationDuplicateTests(ManagementTestCase):
+    """Bouton « Dupliquer » : la copie est toujours un brouillon."""
+
+    def test_duplicate_creates_a_draft_and_opens_the_form(self):
+        original = Publication.objects.create(
+            platform="instagram", content="J-7 avant le festival !", status="programmee",
+            publication_date=timezone.now() + timedelta(days=7), event=self.event,
+        )
+        self.assertContains(self.client.get(original.get_absolute_url()), "Dupliquer")
+        response = self.client.post(reverse("communication_media:publication_duplicate", args=[original.pk]), follow=True)
+        copy = Publication.objects.exclude(pk=original.pk).get()
+        self.assertRedirects(response, reverse("communication_media:publication_update", args=[copy.pk]))
+        self.assertContains(response, "Copie créée en brouillon")
+        self.assertEqual(copy.status, Publication.Status.DRAFT)
+        self.assertEqual((copy.content, copy.platform, copy.event), (original.content, original.platform, original.event))
+        original.refresh_from_db()
+        self.assertEqual(original.status, Publication.Status.SCHEDULED)
+
+    def test_published_publication_is_copied_as_draft_too(self):
+        original = Publication.objects.create(
+            platform="facebook", content="Merci !", status="publiee",
+            publication_date=timezone.now() - timedelta(days=1), event=self.event,
+        )
+        self.client.post(reverse("communication_media:publication_duplicate", args=[original.pk]))
+        self.assertEqual(Publication.objects.filter(status="brouillon").count(), 1)
+
+    def test_get_and_unknown_publication(self):
+        self.assertEqual(self.client.get(reverse("communication_media:publication_duplicate", args=[1])).status_code, 405)
+        self.assertEqual(self.client.post(reverse("communication_media:publication_duplicate", args=[9999])).status_code, 404)
+
+
+class PublicationCountdownTests(ManagementTestCase):
+    def make(self, status, days):
+        return Publication.objects.create(
+            platform="linkedin", content="Annonce", status=status,
+            publication_date=timezone.now() + timedelta(days=days, minutes=5), event=self.event,
+        )
+
+    def test_upcoming_publication_shows_the_countdown(self):
+        item = self.make("programmee", days=3)
+        self.assertTrue(item.is_upcoming)
+        self.assertContains(self.client.get(item.get_absolute_url()), "diffusion dans 3")
+        self.assertContains(self.client.get(reverse("communication_media:publication_list")), "dans 3")
+
+    def test_overdue_scheduled_publication_is_flagged(self):
+        item = self.make("programmee", days=-2)
+        self.assertTrue(item.is_overdue)
+        self.assertContains(self.client.get(item.get_absolute_url()), "date dépassée")
+
+    def test_other_statuses_show_no_countdown(self):
+        item = self.make("brouillon", days=3)
+        self.assertFalse(item.is_upcoming or item.is_overdue)
+        self.assertNotContains(self.client.get(item.get_absolute_url()), "diffusion dans")
+
+
+class PressKitDraftRuleTests(ManagementTestCase):
+    """Règle : un dossier de presse ne contient pas de communication en brouillon."""
+
+    def kit_data(self, *communications):
+        return {
+            "event": self.event.pk, "title": "Dossier festival", "description": "Présentation.",
+            "communications": [c.pk for c in communications], "media": [],
+        }
+
+    def make(self, title, status):
+        return Communication.objects.create(title=title, content="Texte", status=status, event=self.event)
+
+    def test_draft_communication_is_refused(self):
+        draft = self.make("Annonce jeunesse", "brouillon")
+        response = self.client.post(reverse("communication_media:press_kit_create"), self.kit_data(draft))
+        self.assertEqual(response.status_code, 200)
+        error = response.context["form"].errors["communications"][0]
+        self.assertIn("« Annonce jeunesse » est encore un brouillon", error)
+        self.assertIn("validez-la d’abord", error)
+        self.assertFalse(PressKit.objects.exists())
+
+    def test_validated_and_published_communications_are_accepted(self):
+        items = [self.make("Programme", "valide"), self.make("Billetterie", "publie")]
+        response = self.client.post(reverse("communication_media:press_kit_create"), self.kit_data(*items))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(PressKit.objects.get().communications.count(), 2)
+
+    def test_form_shows_the_status_of_each_communication(self):
+        self.make("Annonce jeunesse", "brouillon")
+        response = self.client.get(reverse("communication_media:press_kit_create"))
+        self.assertContains(response, "Annonce jeunesse — Communiqué de presse · Brouillon")
+
+
+class MediaContactDuplicateEmailTests(ManagementTestCase):
+    """Règle : deux contacts de l'annuaire n'ont pas la même adresse e-mail."""
+
+    url = reverse("communication_media:media_contact_create")
+
+    def test_same_email_is_refused_whatever_the_case(self):
+        make_contact()
+        response = self.client.post(self.url, {**VALID_DATA, "name": "Amira B.", "email": "AMIRA.BenSalah@radioculture.tn"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("déjà utilisée par le contact « Amira Ben Salah »", response.context["form"].errors["email"][0])
+        self.assertEqual(MediaContact.objects.count(), 1)
+
+    def test_other_email_or_no_email_is_accepted(self):
+        make_contact()
+        self.assertEqual(self.client.post(self.url, {**VALID_DATA, "email": "autre@media.tn"}).status_code, 302)
+        make_contact(name="Sans mail", email="")
+        self.assertEqual(self.client.post(self.url, {**VALID_DATA, "name": "Sans mail 2", "email": ""}).status_code, 302)
+
+    def test_editing_a_contact_keeps_its_own_email(self):
+        contact = make_contact()
+        url = reverse("communication_media:media_contact_update", args=[contact.pk])
+        self.assertEqual(self.client.post(url, {**VALID_DATA, "organization": "Radio Culture FM"}).status_code, 302)

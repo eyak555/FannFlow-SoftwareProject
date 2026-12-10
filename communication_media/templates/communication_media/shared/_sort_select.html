@@ -1,0 +1,7 @@
+{# Liste « Trier par ». Variables : sort_param, sort_choices, selected_sort (SortedListMixin). #}
+<label for="tri-liste">Trier par</label>
+<select class="ff-input cm-sort" id="tri-liste" name="{{ sort_param }}">
+  {% for value, label in sort_choices %}
+    <option value="{{ value }}" {% if value == selected_sort %}selected{% endif %}>{{ label }}</option>
+  {% endfor %}
+</select>

@@ -21,6 +21,7 @@
         </div>
       </div>
       <div class="page-header__actions">
+        {% block extra_actions %}{% endblock %}
         <a class="btn btn-primary" href="{{ update_url }}">Modifier</a>
         <a class="btn btn-danger" href="{{ delete_url }}">Supprimer</a>
       </div>

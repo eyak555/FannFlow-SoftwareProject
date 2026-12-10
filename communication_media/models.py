@@ -1,9 +1,11 @@
 import os
 import uuid
+from datetime import timedelta
 
 from django.core.validators import RegexValidator
 from django.db import models, transaction
 from django.urls import reverse
+from django.utils import timezone
 
 
 phone_validator = RegexValidator(
@@ -131,6 +133,17 @@ class Communication(models.Model):
 
     def get_absolute_url(self):
         return reverse("communication_media:communication_detail", args=[self.pk])
+
+    # Règle métier : on n'archive qu'un contenu déjà publié. Un brouillon ou
+    # un contenu validé n'a jamais été diffusé : il n'y a rien à archiver.
+    ONLY_PUBLISHED_CAN_BE_ARCHIVED = (
+        "Seule une communication publiée peut être archivée. "
+        "Publiez-la d’abord, ou supprimez-la si elle n’est plus utile."
+    )
+
+    @property
+    def can_be_archived(self):
+        return self.status == self.Status.PUBLISHED
 
 
 # Règles des fichiers médias, sur le modèle de la photo de profil du projet
@@ -299,6 +312,10 @@ class Publication(models.Model):
     CONTENT_MAX_LENGTH = 5000
     # Limite de caractères imposée par certaines plateformes.
     PLATFORM_MAX_LENGTH = {"x": 280}
+    # Écart minimal entre deux publications sur la même plateforme : au-delà
+    # de deux messages rapprochés, l'algorithme des réseaux pénalise le compte
+    # et les abonnés ne voient qu'un des deux messages.
+    MIN_GAP = timedelta(hours=1)
 
     platform = models.CharField("plateforme", max_length=12, choices=Platform.choices)
     event = event_link("publications")
@@ -325,3 +342,90 @@ class Publication(models.Model):
     def excerpt(self):
         text = " ".join(self.content.split())
         return text if len(text) <= 60 else f"{text[:57].rstrip()}…"
+
+    # --- Annulation (règle métier) -----------------------------------------
+    #
+    # Seule une publication « Programmée » peut être annulée : elle n'est pas
+    # encore diffusée. Une publication « Publiée » est déjà en ligne ; la
+    # passer en « Annulée » ferait croire qu'elle n'a jamais été diffusée.
+
+    PUBLISHED_CANNOT_BE_CANCELLED = (
+        "Cette publication est déjà en ligne : elle ne peut plus être annulée. "
+        "Retirez-la directement sur la plateforme."
+    )
+
+    # --- Créneaux (règle métier) -------------------------------------------
+    #
+    # Deux publications « Programmée » ou « Publiée » sur la même plateforme
+    # doivent être espacées d'au moins MIN_GAP. Les brouillons et les
+    # publications annulées n'occupent aucun créneau.
+
+    @classmethod
+    def busy_slots(cls, platform, exclude_pk=None):
+        slots = cls.objects.filter(
+            platform=platform,
+            status__in=[cls.Status.SCHEDULED, cls.Status.PUBLISHED],
+        )
+        return slots.exclude(pk=exclude_pk) if exclude_pk else slots
+
+    @classmethod
+    def slot_conflict(cls, platform, date, exclude_pk=None):
+        """Publication trop proche de ``date`` sur la plateforme, ou None."""
+        return (
+            cls.busy_slots(platform, exclude_pk)
+            .filter(
+                publication_date__gt=date - cls.MIN_GAP,
+                publication_date__lt=date + cls.MIN_GAP,
+            )
+            .order_by("publication_date")
+            .first()
+        )
+
+    @classmethod
+    def next_free_slot(cls, platform, date, exclude_pk=None):
+        """Premier créneau libre à partir de ``date`` (en avançant d'une
+        publication gênante à la suivante)."""
+        candidate = date
+        for _ in range(200):  # garde-fou : jamais de boucle infinie
+            latest = (
+                cls.busy_slots(platform, exclude_pk)
+                .filter(
+                    publication_date__gt=candidate - cls.MIN_GAP,
+                    publication_date__lt=candidate + cls.MIN_GAP,
+                )
+                .order_by("-publication_date")
+                .first()
+            )
+            if latest is None:
+                return candidate
+            candidate = latest.publication_date + cls.MIN_GAP
+        return candidate
+
+    # --- Compte à rebours ---------------------------------------------------
+
+    @property
+    def is_upcoming(self):
+        """Programmée et pas encore arrivée : on affiche « dans X jours »."""
+        return self.status == self.Status.SCHEDULED and self.publication_date > timezone.now()
+
+    @property
+    def is_overdue(self):
+        """Programmée mais date passée : l'organisateur doit vérifier la diffusion."""
+        return self.status == self.Status.SCHEDULED and self.publication_date <= timezone.now()
+
+    @property
+    def can_be_cancelled(self):
+        return self.status == self.Status.SCHEDULED
+
+    def cancellation_refusal(self):
+        """Message expliquant pourquoi l'annulation est refusée, ou None."""
+        if self.status == self.Status.PUBLISHED:
+            return self.PUBLISHED_CANNOT_BE_CANCELLED
+        if self.status == self.Status.CANCELLED:
+            return "Cette publication est déjà annulée."
+        if self.status == self.Status.DRAFT:
+            return (
+                "Seule une publication programmée peut être annulée. "
+                "Un brouillon se modifie ou se supprime."
+            )
+        return None

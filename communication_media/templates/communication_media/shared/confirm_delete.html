@@ -15,6 +15,24 @@
       <div><h1>{{ page_title }}</h1></div>
     </header>
 
+    {% if blocking_kits %}
+      {# Règle métier : un contenu inclus dans un dossier de presse n'est pas supprimable. #}
+      <div class="ff-form press-delete-card">
+        <div class="press-form-alert" role="alert">
+          <strong>Suppression impossible.</strong>
+          <p>{{ crud.noun }} <strong>« {{ item_label }} »</strong> figure dans {% if blocking_kits|length > 1 %}les dossiers de presse suivants{% else %}ce dossier de presse{% endif %} :</p>
+          <ul>
+            {% for kit in blocking_kits %}
+              <li><a href="{{ kit.get_absolute_url }}">{{ kit.title }}</a></li>
+            {% endfor %}
+          </ul>
+          <p>Retirez-{{ crud.pronoun }} d’abord du dossier (bouton « Modifier » du dossier), puis recommencez.</p>
+        </div>
+        <div class="form-actions">
+          <a class="btn btn-secondary" href="{{ item.get_absolute_url }}">Retour à la fiche</a>
+        </div>
+      </div>
+    {% else %}
     <form class="ff-form press-delete-card" method="post">
       {% csrf_token %}
       <p class="press-delete-question">
@@ -31,5 +49,6 @@
         <a class="btn btn-secondary" href="{{ item.get_absolute_url }}">Annuler</a>
       </div>
     </form>
+    {% endif %}
   </div>
 {% endblock %}

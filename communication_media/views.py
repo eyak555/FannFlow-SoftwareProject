@@ -1,8 +1,11 @@
 from django.contrib import messages
-from django.db.models import Count
+from django.db.models import Case, Count, F, IntegerField, Value, When
+from django.db.models.functions import Lower
 from django.http import FileResponse, Http404
-from django.shortcuts import get_object_or_404, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
+from django.utils import timezone
+from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, DeleteView, DetailView, ListView, UpdateView
 
 from core.placeholders import render_crud_placeholder
@@ -74,6 +77,95 @@ def crud_placeholder(request, entity, action, pk=None):
     return render_crud_placeholder(request, MODULE, entity, action, pk)
 
 
+# --- Tri des listes ----------------------------------------------------------
+#
+# ``?tri=<clé>`` choisit l'ordre d'une liste. Il se combine avec le filtre
+# ``?evenement=`` et la pagination (le lien de page conserve les paramètres).
+# Une clé inconnue revient à l'ordre par défaut, la première option.
+
+
+class SortedListMixin:
+    sort_param = "tri"
+    sort_options = ()  # ((clé, libellé, (ordre, ...)), ...)
+
+    def get_sort_options(self):
+        return self.sort_options
+
+    def get_selected_sort(self):
+        keys = [key for key, _label, _order in self.get_sort_options()]
+        raw = self.request.GET.get(self.sort_param, "")
+        return raw if raw in keys else keys[0]
+
+    def sort_queryset(self, queryset):
+        orders = {key: order for key, _label, order in self.get_sort_options()}
+        return queryset.order_by(*orders[self.get_selected_sort()])
+
+    def sort_context(self):
+        options = self.get_sort_options()
+        selected = self.get_selected_sort()
+        return {
+            "sort_param": self.sort_param,
+            "sort_choices": [(key, label) for key, label, _order in options],
+            "selected_sort": selected,
+            "sort_is_default": selected == options[0][0],
+        }
+
+
+MEDIA_CONTACT_SORTS = (
+    ("nom", "Nom (A → Z)", (Lower("name"), "pk")),
+    ("nom_desc", "Nom (Z → A)", (Lower("name").desc(), "-pk")),
+    (
+        "organisation",
+        "Organisation (A → Z)",
+        # Les contacts sans organisation passent en fin de liste.
+        (
+            Case(When(organization="", then=Value(1)), default=Value(0), output_field=IntegerField()),
+            Lower("organization"),
+            Lower("name"),
+            "pk",
+        ),
+    ),
+    ("recents", "Ajoutés récemment", ("-created_at", "-pk")),
+)
+
+COMMUNICATION_SORTS = (
+    ("recentes", "Créées récemment", ("-created_at", "-pk")),
+    ("titre", "Titre (A → Z)", (Lower("title"), "pk")),
+    ("publication", "Date de publication (la plus récente)", (F("publication_date").desc(nulls_last=True), "-pk")),
+    ("publication_asc", "Date de publication (la plus proche)", (F("publication_date").asc(nulls_last=True), "pk")),
+)
+
+MEDIA_SORTS = (
+    ("recents", "Téléversés récemment", ("-uploaded_at", "-pk")),
+    ("nom", "Nom (A → Z)", (Lower("name"), "pk")),
+    ("taille", "Taille (les plus lourds)", ("-size", "-pk")),
+    ("type", "Type de média", ("media_type", Lower("name"), "pk")),
+)
+
+PRESS_KIT_SORTS = (
+    ("recents", "Créés récemment", ("-created_at", "-pk")),
+    ("titre", "Titre (A → Z)", (Lower("title"), "pk")),
+    ("modification", "Modifiés récemment", ("-updated_at", "-pk")),
+)
+
+PUBLICATION_SORTS = (
+    ("date_desc", "Date de programmation (la plus récente)", ("-publication_date", "-pk")),
+    ("date_asc", "Date de programmation (la plus ancienne)", ("publication_date", "pk")),
+    ("plateforme", "Plateforme (A → Z)", ("platform", "-publication_date", "-pk")),
+    ("statut", "Statut (programmées d’abord)", (
+        Case(
+            When(status=Publication.Status.SCHEDULED, then=Value(0)),
+            When(status=Publication.Status.DRAFT, then=Value(1)),
+            When(status=Publication.Status.PUBLISHED, then=Value(2)),
+            default=Value(3),
+            output_field=IntegerField(),
+        ),
+        "publication_date",
+        "pk",
+    )),
+)
+
+
 # --- Annuaire presse (entité « Contact média ») -------------------------
 #
 # Le socle n'active encore aucune authentification (voir README) : ces
@@ -96,15 +188,20 @@ class MediaContactMixin:
         return super().get_context_data(**kwargs)
 
 
-class MediaContactListView(MediaContactMixin, ListView):
+class MediaContactListView(SortedListMixin, MediaContactMixin, ListView):
     template_name = "communication_media/media_contacts/list.html"
     context_object_name = "contacts"
     paginate_by = 20
+    sort_options = MEDIA_CONTACT_SORTS
+
+    def get_queryset(self):
+        return self.sort_queryset(super().get_queryset())
 
     def get_context_data(self, **kwargs):
         return super().get_context_data(
             page_title=DIRECTORY_TITLE,
             page_intro="Journalistes, rédactions et relais médias de FannFlow.",
+            **self.sort_context(),
             **kwargs,
         )
 
@@ -181,7 +278,7 @@ class EntityCrud:
 
     def __init__(self, *, slug, model, form_class, url_prefix, template_dir,
                  list_title, list_intro, noun, feminine, add_label,
-                 empty_title, empty_text):
+                 empty_title, empty_text, sort_options):
         self.slug = slug
         self.model = model
         self.form_class = form_class
@@ -194,6 +291,7 @@ class EntityCrud:
         self.add_label = add_label
         self.empty_title = empty_title
         self.empty_text = empty_text
+        self.sort_options = sort_options
         self.entity = next(item for item in MODULE["entities"] if item["slug"] == slug)
 
     def url_name(self, action):
@@ -204,6 +302,10 @@ class EntityCrud:
 
     def success_message(self, obj, verb):
         return f"{self.noun} « {label_of(obj)} » a été {self.done(verb)}."
+
+    def pronoun(self):
+        """« la » ou « le », pour « Retirez-la » / « Retirez-le »."""
+        return "la" if self.feminine else "le"
 
 
 def label_of(obj):
@@ -227,8 +329,9 @@ class EntityCrudMixin:
         return super().get_context_data(**kwargs)
 
 
-class EntityListView(EntityCrudMixin, ListView):
-    """Liste paginée, filtrable par événement : ``?evenement=<id>``.
+class EntityListView(SortedListMixin, EntityCrudMixin, ListView):
+    """Liste paginée, filtrable par événement (``?evenement=<id>``) et
+    triable (``?tri=<clé>``, options de ``crud.sort_options``).
 
     Un identifiant d'événement inconnu ou mal formé renvoie une 404.
     """
@@ -251,10 +354,15 @@ class EntityListView(EntityCrudMixin, ListView):
                 self._selected_event = get_object_or_404(Event, pk=int(raw))
         return self._selected_event
 
+    def get_sort_options(self):
+        return self.crud.sort_options
+
     def get_queryset(self):
         queryset = super().get_queryset().select_related(*self.related)
         event = self.get_selected_event()
-        return queryset.filter(event=event) if event else queryset
+        if event:
+            queryset = queryset.filter(event=event)
+        return self.sort_queryset(queryset)
 
     def get_context_data(self, **kwargs):
         return super().get_context_data(
@@ -262,6 +370,7 @@ class EntityListView(EntityCrudMixin, ListView):
             page_intro=self.crud.list_intro,
             selected_event=self.get_selected_event(),
             events=Event.objects.order_by("-start_date", "title"),
+            **self.sort_context(),
             **kwargs,
         )
 
@@ -326,7 +435,13 @@ class EntityUpdateView(EntityFormMixin, UpdateView):
 
 
 class EntityDeleteView(EntityCrudMixin, DeleteView):
-    """GET : page de confirmation (rien n'est supprimé). POST + CSRF : suppression."""
+    """GET : page de confirmation (rien n'est supprimé). POST + CSRF : suppression.
+
+    Règle métier : une communication ou un média inclus dans un dossier de
+    presse ne peut pas être supprimé. Sans ce contrôle, Django le retirerait
+    du dossier sans prévenir et le dossier remis aux journalistes deviendrait
+    incomplet. Il faut d'abord le retirer du dossier (Modifier le dossier).
+    """
 
     context_object_name = "item"
     template_name = "communication_media/shared/confirm_delete.html"
@@ -334,15 +449,36 @@ class EntityDeleteView(EntityCrudMixin, DeleteView):
     def get_success_url(self):
         return reverse(self.crud.url_name("list"))
 
+    def blocking_press_kits(self):
+        """Dossiers de presse qui contiennent l'élément (vide si l'entité
+        ne peut pas figurer dans un dossier)."""
+        related = getattr(self.object, "press_kits", None)
+        return list(related.order_by("title")) if related is not None else []
+
     def get_context_data(self, **kwargs):
         return super().get_context_data(
             page_title=f"Supprimer {self.crud.noun.lower()}",
             breadcrumb_current="Suppression",
             item_label=label_of(self.object),
+            blocking_kits=self.blocking_press_kits(),
             **kwargs,
         )
 
+    def deletion_refusal(self, kits):
+        titles = ", ".join(f"« {kit.title} »" for kit in kits)
+        where = "les dossiers de presse" if len(kits) > 1 else "le dossier de presse"
+        pronoun = self.crud.pronoun()
+        return (
+            f"Suppression refusée : {self.crud.noun.lower()} « {label_of(self.object)} » "
+            f"figure dans {where} {titles}. Retirez-{pronoun} d’abord du dossier, "
+            "puis recommencez."
+        )
+
     def form_valid(self, form):
+        kits = self.blocking_press_kits()
+        if kits:
+            messages.error(self.request, self.deletion_refusal(kits))
+            return redirect(self.object)
         message = self.crud.success_message(self.object, "supprimé")
         response = super().form_valid(form)
         messages.success(self.request, message)
@@ -362,6 +498,7 @@ COMMUNICATION_CRUD = EntityCrud(
     add_label="Ajouter une communication",
     empty_title="Aucune communication",
     empty_text="Rédigez un premier communiqué ; il sera enregistré en brouillon.",
+    sort_options=COMMUNICATION_SORTS,
 )
 
 MEDIA_CRUD = EntityCrud(
@@ -377,6 +514,7 @@ MEDIA_CRUD = EntityCrud(
     add_label="Ajouter un média",
     empty_title="La médiathèque est vide",
     empty_text="Téléversez une première image, affiche, vidéo ou un document.",
+    sort_options=MEDIA_SORTS,
 )
 
 PRESS_KIT_CRUD = EntityCrud(
@@ -392,6 +530,7 @@ PRESS_KIT_CRUD = EntityCrud(
     add_label="Ajouter un dossier de presse",
     empty_title="Aucun dossier de presse",
     empty_text="Créez un premier dossier à remettre aux journalistes.",
+    sort_options=PRESS_KIT_SORTS,
 )
 
 PUBLICATION_CRUD = EntityCrud(
@@ -407,6 +546,7 @@ PUBLICATION_CRUD = EntityCrud(
     add_label="Ajouter une publication",
     empty_title="Aucune publication",
     empty_text="Préparez une première publication pour les réseaux sociaux.",
+    sort_options=PUBLICATION_SORTS,
 )
 
 ENTITY_CRUDS = (COMMUNICATION_CRUD, MEDIA_CRUD, PRESS_KIT_CRUD, PUBLICATION_CRUD)
@@ -439,3 +579,72 @@ def media_file(request, pk):
         as_attachment=not inline,
         filename=media.original_filename or None,
     )
+
+
+# --- Annulation d'une publication programmée ---------------------------------
+
+
+@require_POST
+def publication_cancel(request, pk):
+    """Bouton « Annuler la publication » de la fiche (POST + CSRF).
+
+    Règle : seule une publication « Programmée » passe en « Annulée ».
+    Une publication déjà « Publiée » est en ligne : l'annulation est refusée.
+    """
+    publication = get_object_or_404(Publication, pk=pk)
+    refusal = publication.cancellation_refusal()
+    if refusal:
+        messages.error(request, refusal)
+    else:
+        publication.status = Publication.Status.CANCELLED
+        publication.save(update_fields=["status", "updated_at"])
+        when = timezone.localtime(publication.publication_date)
+        messages.success(
+            request,
+            f"La publication {publication.get_platform_display()} prévue le "
+            f"{when:%d/%m/%Y à %H:%M} a été annulée : elle ne sera pas diffusée.",
+        )
+    return redirect(publication)
+
+
+# --- Archivage d'une communication publiée -----------------------------------
+
+
+@require_POST
+def communication_archive(request, pk):
+    """Bouton « Archiver » de la fiche : seule une communication publiée
+    passe en « Archivé ». Les autres statuts sont refusés."""
+    communication = get_object_or_404(Communication, pk=pk)
+    if not communication.can_be_archived:
+        messages.error(request, Communication.ONLY_PUBLISHED_CAN_BE_ARCHIVED)
+    else:
+        communication.status = Communication.Status.ARCHIVED
+        communication.save(update_fields=["status", "updated_at"])
+        messages.success(request, f"La communication « {communication.title} » a été archivée.")
+    return redirect(communication)
+
+
+# --- Duplication d'une publication -------------------------------------------
+
+
+@require_POST
+def publication_duplicate(request, pk):
+    """Bouton « Dupliquer » : crée une copie pour réutiliser le texte sur une
+    autre plateforme ou à une autre date.
+
+    Règle : la copie est toujours un brouillon. Elle n'est donc jamais
+    diffusée deux fois par erreur et n'occupe aucun créneau.
+    """
+    original = get_object_or_404(Publication, pk=pk)
+    copy = Publication.objects.create(
+        platform=original.platform,
+        event=original.event,
+        content=original.content,
+        publication_date=original.publication_date,
+        status=Publication.Status.DRAFT,
+    )
+    messages.success(
+        request,
+        "Copie créée en brouillon : changez la plateforme ou la date, puis enregistrez.",
+    )
+    return redirect("communication_media:publication_update", pk=copy.pk)

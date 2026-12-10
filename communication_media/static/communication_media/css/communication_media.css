@@ -62,6 +62,11 @@
 .cm-filter label { font-weight: 500; font-size: .875rem; color: var(--gray-dark); }
 .cm-filter select.ff-input { width: auto; min-width: 240px; max-width: 100%; background: var(--white); }
 .cm-warning { color: #8A5A12; }
+.cm-filter select.cm-sort { min-width: 220px; }
+
+/* Actions de fiche soumises en POST (ex. annuler une publication) */
+.cm-inline-form { display: inline-flex; margin: 0; }
+.cm-rule-note { margin: 0 0 16px; }
 
 /* Cases a cocher du dossier de presse */
 .cm-choice-label { margin: 0 0 8px; font-weight: 500; }
@@ -90,3 +95,11 @@
   }
 }
 .cm-event-summary li { flex-wrap: wrap; }
+
+.cm-slot-button { margin-top: 10px; }
+.cm-slot-button i { width: 16px; height: 16px; vertical-align: -3px; }
+
+/* Compte a rebours des publications programmees */
+.cm-countdown { color: #8A5A12; font-weight: 500; }
+.cm-countdown--block { display: block; margin-top: 2px; font-size: .8125rem; }
+.cm-countdown--late { color: #9E3A3A; }

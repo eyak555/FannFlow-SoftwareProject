@@ -20,7 +20,11 @@
         <a class="press-contact-name cm-excerpt" href="{{ item.get_absolute_url }}">{{ item.excerpt }}</a>
       </th>
       <td data-label="Événement">{% include "communication_media/shared/_event.html" with event=item.event %}</td>
-      <td data-label="Date"><span class="data">{{ item.publication_date|date:"d/m/Y H:i" }}</span></td>
+      <td data-label="Date">
+        <span class="data">{{ item.publication_date|date:"d/m/Y H:i" }}</span>
+        {% if item.is_upcoming %}<span class="cm-countdown cm-countdown--block">dans {{ item.publication_date|timeuntil }}</span>
+        {% elif item.is_overdue %}<span class="cm-countdown cm-countdown--block cm-countdown--late">date dépassée</span>{% endif %}
+      </td>
       <td data-label="Statut">{% include "communication_media/shared/_status.html" with value=item.status label=item.get_status_display %}</td>
       {% include "communication_media/shared/_row_actions.html" with label=item.excerpt update_name="communication_media:publication_update" %}
     </tr>

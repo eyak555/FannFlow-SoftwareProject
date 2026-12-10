@@ -1,0 +1,19 @@
+{# Dossiers de presse qui contiennent l'élément (communication ou média). Variable : item. #}
+<section aria-labelledby="dossiers-titre">
+  <h2 class="press-section-title" id="dossiers-titre">Dossiers de presse</h2>
+  {% with kits=item.press_kits.all %}
+    {% if kits %}
+      <ul class="cm-linked">
+        {% for kit in kits %}
+          <li>
+            <span class="cm-thumb cm-thumb--icon" aria-hidden="true"><i data-lucide="folder-open"></i></span>
+            <a href="{{ kit.get_absolute_url }}">{{ kit.title }}</a>
+          </li>
+        {% endfor %}
+      </ul>
+      <p class="hint">Inclus dans un dossier de presse : la suppression est bloquée tant qu’il y figure.</p>
+    {% else %}
+      <p class="press-muted">Dans aucun dossier de presse.</p>
+    {% endif %}
+  {% endwith %}
+</section>
