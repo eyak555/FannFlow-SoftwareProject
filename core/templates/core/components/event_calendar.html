@@ -1,0 +1,62 @@
+{% comment %}
+Calendrier mensuel des événements publiés. Paramètre : cal (core.calendar.build_month).
+Les flèches fonctionnent sans JavaScript (?mois=AAAA-MM) ; app.js les remplace par un chargement sans rechargement de page.
+{% endcomment %}
+<div class="ecal" id="calendrier" data-calendar aria-labelledby="ecal-title">
+  <div class="ecal__head">
+    <div class="ecal__title">
+      <i data-lucide="calendar-days" aria-hidden="true"></i>
+      <h2 id="ecal-title" aria-live="polite">{{ cal.label|capfirst }}</h2>
+    </div>
+    <div class="ecal__nav">
+      <a class="ecal__btn" href="?mois={{ cal.prev }}#calendrier" data-calendar-nav="{% url 'core:calendar' %}?mois={{ cal.prev }}" aria-label="Mois précédent">
+        <i data-lucide="chevron-left" aria-hidden="true"></i>
+      </a>
+      <a class="ecal__btn ecal__btn--today{% if cal.is_current %} is-disabled{% endif %}" href="?mois={{ cal.today }}#calendrier" data-calendar-nav="{% url 'core:calendar' %}?mois={{ cal.today }}"{% if cal.is_current %} aria-disabled="true" tabindex="-1"{% endif %}>Aujourd’hui</a>
+      <a class="ecal__btn" href="?mois={{ cal.next }}#calendrier" data-calendar-nav="{% url 'core:calendar' %}?mois={{ cal.next }}" aria-label="Mois suivant">
+        <i data-lucide="chevron-right" aria-hidden="true"></i>
+      </a>
+    </div>
+  </div>
+
+  <div class="ecal__grid" role="grid" aria-label="Événements de {{ cal.label }}">
+    <div class="ecal__row ecal__row--days" role="row">
+      {% for wd in cal.weekdays %}<div class="ecal__wd" role="columnheader">{{ wd }}</div>{% endfor %}
+    </div>
+    {% for week in cal.weeks %}
+      <div class="ecal__row" role="row">
+        {% for day in week %}
+          <div class="ecal__cell{% if not day.in_month %} is-out{% endif %}{% if day.is_today %} is-today{% endif %}{% if day.count %} has-events{% endif %}" role="gridcell"
+               aria-label="{{ day.date|date:'l j F' }}{% if day.count %} : {{ day.count }} événement{{ day.count|pluralize }}{% endif %}">
+            <span class="ecal__num">{{ day.date.day }}</span>
+            {% for ev in day.events %}
+              <a class="ecal__event" href="{{ ev.url }}" style="--c: {{ ev.color }}" title="{{ ev.time }} · {{ ev.title }}{% if ev.location %} — {{ ev.location }}{% endif %}">
+                <span class="ecal__time">{{ ev.time }}</span><span class="ecal__name">{{ ev.title }}</span>
+              </a>
+            {% endfor %}
+            {% if day.more %}<span class="ecal__more">+{{ day.more }} autre{{ day.more|pluralize }}</span>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    {% endfor %}
+  </div>
+
+  {% if cal.events %}
+    <ul class="ecal__list" aria-label="Événements du mois">
+      {% for ev in cal.events %}
+        <li><a href="{{ ev.url }}" style="--c: {{ ev.color }}"><span class="ecal__dot" aria-hidden="true"></span>
+          <strong>{{ ev.start|date:"j M" }} · {{ ev.time }}</strong> {{ ev.title }}</a></li>
+      {% endfor %}
+    </ul>
+    <div class="ecal__legend">
+      {% for label, color in cal.legend %}<span><span class="ecal__dot" style="--c: {{ color }}" aria-hidden="true"></span>{{ label }}</span>{% endfor %}
+      <a class="ecal__all" href="{% url 'core:events' %}">Tout le programme <i data-lucide="arrow-right" aria-hidden="true"></i></a>
+    </div>
+  {% else %}
+    <div class="ecal__empty" role="status">
+      <i data-lucide="calendar-x" aria-hidden="true"></i>
+      Aucun événement publié en {{ cal.label }}.
+      <a href="{% url 'core:events' %}">Voir le programme</a>
+    </div>
+  {% endif %}
+</div>

@@ -62,6 +62,20 @@ def make_contact(**overrides):
     return MediaContact.objects.create(**data)
 
 
+class MediaContactAccessTests(TestCase):
+    def test_visitor_is_redirected_to_login(self):
+        url = reverse("communication_media:media_contact_list")
+        response = self.client.get(url)
+        self.assertRedirects(response, f"{reverse('users_teams:login')}?next={url}", fetch_redirect_response=False)
+
+    def test_participant_is_forbidden(self):
+        participant = get_user_model().objects.create_user(
+            email="participant@test.tn", password="test-password", first_name="P", last_name="T",
+        )
+        self.client.force_login(participant)
+        self.assertEqual(self.client.get(reverse("communication_media:media_contact_list")).status_code, 403)
+
+
 class MediaContactRoutesTests(ManagementTestCase):
     def test_generic_entity_route_leads_to_directory(self):
         url = reverse("communication_media:entity_list", args=["media-contacts"])

@@ -35,37 +35,9 @@
         </ul>
       </div>
 
-      {# Aperçu du tableau de bord : chiffres réels de la plateforme #}
-      <div class="preview" aria-label="Aperçu du tableau de bord FannFlow">
-        <div class="float-card float-card--a" aria-hidden="true">
-          <span class="icon-badge icon-badge--sm icon-badge--green"><i data-lucide="scan-line"></i></span>
-          <span><strong>{{ snapshot.check_ins }} entrée{{ snapshot.check_ins|pluralize }}</strong><small>contrôlées par QR code</small></span>
-        </div>
-        <div class="preview__window">
-          <div class="preview__bar" aria-hidden="true"><i></i><i></i><i></i><span>FannFlow · Tableau de bord</span></div>
-          <div class="preview__body">
-            <div class="preview__kpis">
-              <div class="preview__kpi"><small>Inscriptions</small><strong>{{ snapshot.registrations }}</strong></div>
-              <div class="preview__kpi"><small>Billets</small><strong>{{ snapshot.tickets }}</strong></div>
-              <div class="preview__kpi"><small>Équipe</small><strong>{{ snapshot.team_members }}</strong></div>
-            </div>
-            <div class="preview__chart">
-              <div class="preview__chart-head"><span>Inscriptions · 6 derniers mois</span><i data-lucide="trending-up" aria-hidden="true"></i></div>
-              <div class="preview__bars" role="img" aria-label="Inscriptions par mois : {% for bar in evolution_bars %}{{ bar.label }} {{ bar.value }}{% if not forloop.last %}, {% endif %}{% endfor %}">
-                {% for bar in evolution_bars %}
-                  <div><span style="height: {{ bar.height|default:0 }}%; animation-delay: {{ forloop.counter0 }}00ms" title="{{ bar.label }} : {{ bar.value }}"></span><small>{{ bar.label|slice:":4" }}</small></div>
-                {% endfor %}
-              </div>
-            </div>
-            {% if not snapshot.registrations %}
-              <p class="preview__note">Les indicateurs se remplissent avec les premières inscriptions.</p>
-            {% endif %}
-          </div>
-        </div>
-        <div class="float-card float-card--b" aria-hidden="true">
-          <span class="icon-badge icon-badge--sm icon-badge--orange"><i data-lucide="ticket-check"></i></span>
-          <span><strong>Billet confirmé</strong><small>QR généré automatiquement</small></span>
-        </div>
+      {# Calendrier des événements publiés : le visiteur consulte le programme mois par mois #}
+      <div class="hero2__calendar">
+        {% include "core/components/event_calendar.html" %}
       </div>
     </div>
   </section>
@@ -335,7 +307,7 @@
         <div class="cta-band__actions">
           {% if user.is_authenticated %}
             {% if can_access_backoffice %}
-              <a class="btn btn-accent btn-lg" href="{% url 'users_teams:home' %}"><i data-lucide="layout-dashboard" aria-hidden="true"></i> Ouvrir le tableau de bord</a>
+              <a class="btn btn-accent btn-lg" href="{{ management_home_url }}"><i data-lucide="layout-dashboard" aria-hidden="true"></i> Ouvrir le tableau de bord</a>
             {% else %}
               <a class="btn btn-accent btn-lg" href="{% url 'core:my_space' %}"><i data-lucide="ticket" aria-hidden="true"></i> Voir mes billets</a>
             {% endif %}

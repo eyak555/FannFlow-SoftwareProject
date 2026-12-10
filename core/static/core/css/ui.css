@@ -1050,3 +1050,78 @@ input[type="file"].ff-input:hover::file-selector-button { background: var(--teal
 .file-preview.is-error small { color: #b23d3d; }
 /* Photo actuelle (« Actuellement / Effacer » de Django) */
 .field a[href*="profile_pictures"] { color: var(--teal-600); font-size: .84rem; }
+
+/* Affectation des organisateurs : cases à cocher en cartes */
+.check-fieldset { margin: 0 0 18px; padding: 0; border: 0; }
+.check-fieldset legend { margin-bottom: 8px; color: var(--blue); font: 500 .875rem var(--font-body); }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.check-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); font-size: .9rem; cursor: pointer; transition: border-color .15s, background .15s; }
+.check-card:hover { border-color: var(--teal-600); }
+.check-card:has(input:checked) { border-color: var(--teal-600); background: var(--teal-50); }
+.check-card input { width: 18px; height: 18px; flex: 0 0 auto; accent-color: var(--navy-700); }
+
+/* ==========================================================================
+   Calendrier des événements (accueil)
+   ========================================================================== */
+.hero2__calendar { position: relative; animation: heroIn .7s var(--ease) .12s both; }
+.ecal { padding: 18px 18px 14px; border: 1px solid var(--line); border-radius: 20px; background: #fff; box-shadow: var(--shadow-lg); transition: opacity .2s; }
+.ecal.is-loading { opacity: .55; pointer-events: none; }
+.ecal__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.ecal__title { display: flex; align-items: center; gap: 10px; color: var(--navy-700); }
+.ecal__title svg { width: 22px; height: 22px; color: var(--teal-600); }
+.ecal__title h2 { margin: 0; font-size: 1.3rem; font-weight: 600; }
+.ecal__nav { display: flex; align-items: center; gap: 6px; }
+.ecal__btn { display: inline-grid; place-items: center; min-width: 36px; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--navy-700); font-size: .8rem; font-weight: 600; text-decoration: none; transition: background .15s, border-color .15s; }
+.ecal__btn:hover { border-color: var(--teal-600); background: var(--teal-50); }
+.ecal__btn svg { width: 18px; height: 18px; }
+.ecal__btn.is-disabled { color: var(--ink-3); pointer-events: none; opacity: .6; }
+
+.ecal__grid { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; }
+.ecal__row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ecal__row + .ecal__row { border-top: 1px solid var(--line); }
+.ecal__row--days { background: #f8fafc; }
+.ecal__wd { padding: 8px 4px; color: var(--ink-3); font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-align: center; text-transform: uppercase; }
+.ecal__cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; min-height: 74px; padding: 5px; border-left: 1px solid var(--line); }
+.ecal__cell:first-child { border-left: 0; }
+.ecal__cell.is-out { background: #fafbfc; }
+.ecal__cell.is-out .ecal__num { color: #b6bfc9; }
+.ecal__num { align-self: flex-end; display: grid; place-items: center; min-width: 24px; height: 24px; border-radius: 50%; color: var(--ink-2); font-size: .78rem; font-weight: 600; }
+.ecal__cell.is-today .ecal__num { background: var(--amber-500); color: #fff; }
+.ecal__cell.has-events:not(.is-today) .ecal__num { box-shadow: inset 0 0 0 1.5px var(--line); }
+.ecal__event { display: block; overflow: hidden; padding: 3px 6px; border-radius: 6px; background: var(--c, #475569); color: #fff; font-size: .68rem; font-weight: 600; line-height: 1.35; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; transition: filter .15s, transform .15s; }
+.ecal__event:hover, .ecal__event:focus-visible { filter: brightness(1.12); transform: translateY(-1px); }
+.ecal__time { font-weight: 700; opacity: .9; }
+.ecal__more { padding-left: 4px; color: var(--ink-3); font-size: .68rem; font-weight: 600; }
+
+.ecal__legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 12px; color: var(--ink-2); font-size: .8rem; }
+.ecal__legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.ecal__dot { display: inline-block; flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--c, #475569); }
+.ecal__all { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--teal-600); font-weight: 600; text-decoration: none; }
+.ecal__all:hover { text-decoration: underline; }
+.ecal__all svg { width: 15px; height: 15px; }
+.ecal__empty { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; color: var(--ink-3); font-size: .85rem; }
+.ecal__empty svg { width: 18px; height: 18px; }
+.ecal__empty a { color: var(--teal-600); font-weight: 600; }
+.ecal__list { display: none; margin: 12px 0 0; padding: 0; list-style: none; }
+.ecal__list li + li { border-top: 1px solid var(--line); }
+.ecal__list a { display: flex; align-items: center; gap: 10px; padding: 9px 4px; color: var(--ink); font-size: .86rem; text-decoration: none; }
+.ecal__list strong { color: var(--navy-700); white-space: nowrap; }
+
+@media (max-width: 640px) {
+  .ecal { padding: 14px 12px 12px; }
+  .ecal__title h2 { font-size: 1.1rem; }
+  .ecal__btn--today { display: none; }
+  .ecal__cell { min-height: 46px; align-items: center; padding: 4px 2px; }
+  .ecal__num { align-self: center; }
+  .ecal__event { width: 8px; height: 8px; padding: 0; border-radius: 50%; font-size: 0; }
+  .ecal__more { display: none; }
+  .ecal__list { display: block; }
+  .ecal__legend .ecal__all { margin-left: 0; }
+}
+
+/* Calendrier : colonne plus large dans le hero, puce sur deux lignes (heure / titre) */
+@media (min-width: 961px) { .hero2__grid:has(.hero2__calendar) { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); } }
+.ecal__event { white-space: normal; }
+.ecal__time { display: block; font-size: .62rem; }
+.ecal__name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .ecal__time, .ecal__name { display: none; } }

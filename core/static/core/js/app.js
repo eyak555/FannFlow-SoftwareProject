@@ -267,8 +267,35 @@
     });
   }
 
+  /* --- Calendrier des événements : changement de mois sans recharger la page --- */
+  function setupCalendar() {
+    document.addEventListener("click", function (event) {
+      var link = event.target.closest && event.target.closest("[data-calendar-nav]");
+      if (!link || !window.fetch) return;
+      var box = link.closest("[data-calendar]");
+      if (!box) return;
+      event.preventDefault();
+      var label = link.getAttribute("aria-label") || link.textContent.trim();
+      box.classList.add("is-loading");
+      fetch(link.getAttribute("data-calendar-nav"), { headers: { "X-Requested-With": "fetch" } })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+        .then(function (html) {
+          box.outerHTML = html;
+          icons();
+          // Garde le focus clavier sur le même bouton de navigation.
+          var fresh = document.querySelector("[data-calendar]");
+          var same = fresh && Array.prototype.find.call(fresh.querySelectorAll("[data-calendar-nav]"), function (a) {
+            return (a.getAttribute("aria-label") || a.textContent.trim()) === label;
+          });
+          if (same) same.focus();
+        })
+        .catch(function () { window.location.href = link.href; }); // repli : navigation classique
+    });
+  }
+
   function start() {
     icons();
+    setupCalendar();
     setupFileInputs();
     setupDialogs();
     setupTabs();
