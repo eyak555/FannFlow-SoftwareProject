@@ -43,6 +43,7 @@ PARTICIPANT_URL_NAMES = {
     ("registration_access", "registration_confirm"),
     ("registration_access", "my_tickets"),
     ("registration_access", "my_ticket_detail"),
+    ("registration_access", "ticket_pdf"),
 }
 
 

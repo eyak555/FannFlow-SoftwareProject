@@ -6,9 +6,10 @@ from django.utils import timezone
 
 from core.forms import FannFlowFormMixin, FannFlowModelForm
 from .models import AccessPoint, Attendance, Registration, Ticket
+from .services import event_registration_count
 
 
-def validate_event_registration(event, user=None):
+def validate_event_registration(event, user=None, allow_waitlist=False):
     from events_program.models import Event
 
     if event.status != Event.Status.PUBLISHED:
@@ -18,19 +19,13 @@ def validate_event_registration(event, user=None):
     age_error = event.age_access_error(user)
     if age_error:
         raise ValidationError(age_error)
-    if (
-        Registration.objects.filter(event_id=event.pk)
-        .exclude(status=Registration.STATUS_CANCELLED)
-        .count()
-        >= event.capacity
-    ):
+    if not allow_waitlist and event_registration_count(event.pk) >= event.capacity:
         raise ValidationError("La capacité maximale de cet événement est atteinte.")
-
 
 class RegistrationForm(FannFlowModelForm):
     class Meta:
         model = Registration
-        exclude = ("registration_date",)
+        exclude = ("registration_date", "waitlist_offer_expires_at")
         error_messages = {
             "user": {
                 "required": "Veuillez sélectionner un participant.",
@@ -46,6 +41,16 @@ class RegistrationForm(FannFlowModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["event_id"].widget.attrs["min"] = 1
+        internal_statuses = {
+            Registration.STATUS_WAITLISTED,
+            Registration.STATUS_OFFERED,
+        }
+        self.fields["status"].choices = [
+            choice
+            for choice in self.fields["status"].choices
+            if choice[0] not in internal_statuses
+            or choice[0] == self.instance.status
+        ]
 
     def clean(self):
         cleaned_data = super().clean()
@@ -120,6 +125,11 @@ class RegistrationForm(FannFlowModelForm):
 
 
 class ParticipantRegistrationForm(FannFlowModelForm):
+    join_waitlist = forms.BooleanField(
+        required=False,
+        label="Me placer sur la liste d’attente si l’événement est complet",
+    )
+
     class Meta:
         model = Registration
         fields = ("event_id", "ticket_type")
@@ -157,7 +167,16 @@ class ParticipantRegistrationForm(FannFlowModelForm):
 
     def clean_event_id(self):
         event = self.cleaned_data["event_id"]
-        validate_event_registration(event, self.user)
+        allow_waitlist = self.fields["join_waitlist"].widget.value_from_datadict(
+            self.data,
+            self.files,
+            "join_waitlist",
+        )
+        validate_event_registration(
+            event,
+            self.user,
+            allow_waitlist=allow_waitlist,
+        )
         return event.pk
 
 

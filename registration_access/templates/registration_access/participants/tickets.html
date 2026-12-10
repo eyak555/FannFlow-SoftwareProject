@@ -27,8 +27,10 @@
             <td>
               <div class="table-actions">
                 <a class="table-action table-action--view" href="{% url 'registration_access:my_ticket_detail' ticket.pk %}">Détails</a>
-                {% if ticket.status == "pending" and ticket.registration.status == "pending" and ticket.registration.payment_status == "pending" %}
-                  <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' ticket.registration.pk %}">{% if ticket.price > 0 %}Payer{% else %}Confirmer{% endif %}</a>
+                {% if ticket.status == "pending" and ticket.registration.payment_status == "pending" %}
+                  {% if ticket.registration.status == "pending" or ticket.registration.status == "offered" %}
+                    <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' ticket.registration.pk %}">{% if ticket.registration.status == "offered" %}Accepter la place{% elif ticket.price > 0 %}Payer{% else %}Confirmer{% endif %}</a>
+                  {% endif %}
                 {% endif %}
               </div>
             </td>

@@ -15,6 +15,7 @@
       <img src="{{ qr_code_image }}" alt="Code QR du billet {{ ticket.code }}">
       <figcaption>Présentez ce code à l’entrée de l’événement.</figcaption>
     </figure>
+    <a class="btn btn-primary" href="{% url 'registration_access:ticket_pdf' ticket.pk %}">Télécharger le billet PDF</a>
   {% elif ticket.status == "used" %}
     <p class="ticket-qr-pending">Ce billet a déjà été utilisé. La réentrée n’est pas autorisée.</p>
   {% elif ticket.status == "cancelled" or ticket.status == "refunded" %}

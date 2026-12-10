@@ -8,6 +8,7 @@
     <p class="lede">Consultez et gérez les inscriptions aux événements.</p>
   </div>
   <div class="page-header__actions">
+    <a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'registrations' %}?{{ csv_export_query }}{% if csv_export_query %}&amp;{% endif %}export=csv">Exporter CSV</a>
     <a class="btn btn-primary" href="{% url 'registration_access:entity_create' 'registrations' %}">
       <span aria-hidden="true">+</span> Ajouter une inscription
     </a>
@@ -57,6 +58,21 @@
         {% for value, label in payment_choices %}
           <option value="{{ value }}" {% if selected_payment == value %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
+      </select>
+    </label>
+    <label class="registration-filter">
+      <span class="visually-hidden">Trier les inscriptions</span>
+      <select name="sort">
+        <option value="date" {% if selected_sort == "date" %}selected{% endif %}>Date d’inscription</option>
+        <option value="name" {% if selected_sort == "name" %}selected{% endif %}>Nom du participant</option>
+        <option value="status" {% if selected_sort == "status" %}selected{% endif %}>Statut</option>
+      </select>
+    </label>
+    <label class="registration-filter">
+      <span class="visually-hidden">Ordre de tri</span>
+      <select name="order">
+        <option value="asc" {% if selected_order == "asc" %}selected{% endif %}>Croissant</option>
+        <option value="desc" {% if selected_order == "desc" %}selected{% endif %}>Décroissant</option>
       </select>
     </label>
     <button class="btn btn-secondary registration-filter-submit" type="submit">Filtrer</button>

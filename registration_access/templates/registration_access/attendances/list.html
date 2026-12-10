@@ -3,7 +3,7 @@
 {% block content %}
 <header class="page-header registration-heading">
   <div><p class="eyebrow">Suivi des présences</p><h1>Présences</h1><p class="lede">Consultez les entrées et sorties enregistrées.</p></div>
-  <div class="page-header__actions"><a class="btn btn-primary" href="{% url 'registration_access:attendance_check_in' %}"><span aria-hidden="true">+</span> Scanner / saisir un billet</a></div>
+  <div class="page-header__actions"><a class="btn btn-secondary" href="{% url 'registration_access:attendance_report' %}">Rapport par événement</a><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}?{{ csv_export_query }}{% if csv_export_query %}&amp;{% endif %}export=csv">Exporter CSV</a><a class="btn btn-primary" href="{% url 'registration_access:attendance_check_in' %}"><span aria-hidden="true">+</span> Scanner / saisir un billet</a></div>
 </header>
 
 <section class="registration-stats" aria-label="Résumé des présences">

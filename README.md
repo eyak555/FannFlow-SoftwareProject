@@ -35,6 +35,9 @@ python manage.py runserver
 - Le module Événements fournit les événements, leurs activités et intervenants. Le responsable est un compte actif de directeur, organisateur ou administrateur du module `users_teams`. Les inscriptions et points d’accès historiques conservent leur identifiant numérique `event_id` pour compatibilité ; les nouveaux événements réutilisent leur clé primaire comme identifiant d’événement.
 - La fiche publique d’un événement publié permet de demander une inscription. Les prix Standard et VIP sont exprimés en dinars tunisiens (DT) ; le billet reprend le prix correspondant configuré sur l’événement. Les anciens identifiants sans événement correspondant conservent le tarif provisoire de 10,00 DT.
 - L’écran de contrôle permet de saisir le code billet lu par un scanner externe ; l’accès caméra et la lecture automatique ne sont pas inclus.
+- Quand un événement est complet, un participant peut rejoindre la file d’attente. Une annulation propose la place au premier inscrit pendant 24 heures ; après expiration, la proposition passe automatiquement à la personne suivante.
+- Le participant reçoit le billet PDF avec son QR code après confirmation. En mode `DEBUG`, les e-mails sont affichés dans la console ; pour l’envoi SMTP, configurez `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL` et `SITE_URL` dans l’environnement, sans enregistrer de secrets dans le dépôt.
+- Le traitement des offres expirées s’exécute lors de l’accès aux pages d’inscription/billets et via `python manage.py process_waitlist_offers`. Pour respecter les délais même sans visites, planifiez cette commande périodiquement avec le Planificateur de tâches Windows.
 
 ## Événements et programme
 

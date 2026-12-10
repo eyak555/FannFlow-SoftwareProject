@@ -1,16 +1,30 @@
+import csv
+import io
+import logging
+import smtplib
 from decimal import Decimal
 
 from django.shortcuts import render
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, Exists, F, OuterRef, Q, Subquery, Sum
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import ValidationError
-from django.http import Http404, HttpResponseRedirect
+from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
-from django.views.generic import CreateView, DeleteView, DetailView, FormView, ListView, UpdateView, View
+from django.views.generic import (
+    CreateView,
+    DeleteView,
+    DetailView,
+    FormView,
+    ListView,
+    TemplateView,
+    UpdateView,
+    View,
+)
 
+from events_program.models import Event
 from users_teams.permissions import AdministratorRequiredMixin
 from .entities import MODULE
 from .forms import (
@@ -26,15 +40,41 @@ from .forms import (
 )
 from .models import AccessPoint, Attendance, Registration, Ticket
 from .qr_codes import qr_code_data_uri
+from .ticket_documents import ticket_pdf_response
 from .services import (
     create_registration_ticket,
     check_in_ticket,
     check_out_attendance,
     confirm_participant_registration,
+    event_registration_count,
+    offer_next_waitlisted,
+    process_expired_waitlist_offers,
     save_attendance,
     sync_registration_tickets,
     ticket_is_ready_for_qr,
 )
+from .notifications import send_ticket_confirmation_email
+
+logger = logging.getLogger(__name__)
+
+
+def _send_confirmation_email(request, registration_id):
+    try:
+        send_ticket_confirmation_email(registration_id)
+    except (OSError, smtplib.SMTPException):
+        logger.exception(
+            "Could not send the ticket confirmation email for registration %s.",
+            registration_id,
+        )
+        messages.warning(
+            request,
+            "L’inscription est confirmée, mais l’e-mail du billet n’a pas pu être envoyé.",
+        )
+    else:
+        messages.success(
+            request,
+            "Le billet PDF a été envoyé par e-mail.",
+        )
 
 
 class PaginationOptionsMixin:
@@ -70,17 +110,58 @@ class RegistrationAccessListView(AdministratorRequiredMixin, PaginationOptionsMi
     pass
 
 
-class RegistrationListView(RegistrationAccessListView):
+class CsvExportMixin:
+    def get(self, request, *args, **kwargs):
+        self.object_list = self.get_queryset()
+        if request.GET.get("export") == "csv":
+            return self.export_csv(self.object_list)
+        context = self.get_context_data()
+        return self.render_to_response(context)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        export_params = self.request.GET.copy()
+        for key in ("export", "page", "per_page"):
+            export_params.pop(key, None)
+        context["csv_export_query"] = export_params.urlencode()
+        return context
+
+    def export_csv(self, queryset):
+        raise NotImplementedError
+
+    @staticmethod
+    def csv_response(filename, headers, rows):
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(headers)
+        for row in rows:
+            writer.writerow([
+                f"'{value}" if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
+                for value in row
+            ])
+
+        response = HttpResponse(
+            "\ufeff" + output.getvalue(),
+            content_type="text/csv; charset=utf-8",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
+
+class RegistrationListView(CsvExportMixin, RegistrationAccessListView):
     model = Registration
     template_name = "registration_access/registrations/list.html"
     context_object_name = "registrations"
     queryset = Registration.objects.select_related("user")
 
     def get_queryset(self):
+        process_expired_waitlist_offers()
         queryset = super().get_queryset()
         self.search_query = self.request.GET.get("q", "").strip()
         self.selected_status = self.request.GET.get("status", "")
         self.selected_payment = self.request.GET.get("payment", "")
+        self.selected_sort = self.request.GET.get("sort", "date")
+        self.selected_order = self.request.GET.get("order", "desc")
 
         if self.search_query:
             search_filter = (
@@ -101,7 +182,48 @@ class RegistrationListView(RegistrationAccessListView):
         if self.selected_payment in valid_payments:
             queryset = queryset.filter(payment_status=self.selected_payment)
 
-        return queryset
+        sort_fields = {
+            "date": ("registration_date",),
+            "name": ("user__last_name", "user__first_name"),
+            "status": ("status",),
+        }
+        if self.selected_sort not in sort_fields:
+            self.selected_sort = "date"
+        if self.selected_order not in {"asc", "desc"}:
+            self.selected_order = "desc"
+        prefix = "-" if self.selected_order == "desc" else ""
+        ordering = tuple(
+            f"{prefix}{field}" for field in sort_fields[self.selected_sort]
+        )
+        return queryset.order_by(*ordering, f"{prefix}pk")
+
+    def export_csv(self, queryset):
+        return self.csv_response(
+            "inscriptions.csv",
+            (
+                "ID",
+                "Participant",
+                "E-mail",
+                "Événement",
+                "Date d’inscription",
+                "Type de billet",
+                "Statut",
+                "Paiement",
+            ),
+            (
+                (
+                    registration.pk,
+                    registration.user.get_full_name() or registration.user.email,
+                    registration.user.email,
+                    registration.event_id,
+                    registration.registration_date.isoformat(),
+                    registration.get_ticket_type_display(),
+                    registration.get_status_display(),
+                    registration.get_payment_status_display(),
+                )
+                for registration in queryset
+            ),
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -109,6 +231,8 @@ class RegistrationListView(RegistrationAccessListView):
             "search_query": self.search_query,
             "selected_status": self.selected_status,
             "selected_payment": self.selected_payment,
+            "selected_sort": self.selected_sort,
+            "selected_order": self.selected_order,
             "status_choices": Registration.STATUS_CHOICES,
             "payment_choices": Registration.PAYMENT_CHOICES,
             "registration_stats": Registration.objects.aggregate(
@@ -146,6 +270,13 @@ class RegistrationCreateView(AdministratorRequiredMixin, CreateView):
         with transaction.atomic():
             response = super().form_valid(form)
             create_registration_ticket(self.object)
+            if self.object.status == Registration.STATUS_CONFIRMED:
+                transaction.on_commit(
+                    lambda registration_id=self.object.pk: _send_confirmation_email(
+                        self.request,
+                        registration_id,
+                    )
+                )
         return response
 
 
@@ -156,9 +287,39 @@ class RegistrationUpdateView(AdministratorRequiredMixin, UpdateView):
     success_url = reverse_lazy("registration_access:entity_list", kwargs={"entity": "registrations"})
 
     def form_valid(self, form):
+        previous_registration = Registration.objects.only("status", "event_id").get(
+            pk=self.object.pk
+        )
+        previous_status = previous_registration.status
+        previous_event_id = previous_registration.event_id
         with transaction.atomic():
             response = super().form_valid(form)
             sync_registration_tickets(self.object)
+            if (
+                self.object.status != Registration.STATUS_OFFERED
+                and self.object.waitlist_offer_expires_at is not None
+            ):
+                self.object.waitlist_offer_expires_at = None
+                self.object.save(update_fields=("waitlist_offer_expires_at",))
+            if (
+                previous_status != Registration.STATUS_CONFIRMED
+                and self.object.status == Registration.STATUS_CONFIRMED
+            ):
+                transaction.on_commit(
+                    lambda registration_id=self.object.pk: _send_confirmation_email(
+                        self.request,
+                        registration_id,
+                    )
+                )
+            previous_registration_had_seat = previous_status not in (
+                Registration.STATUS_CANCELLED,
+                Registration.STATUS_WAITLISTED,
+            )
+            if previous_registration_had_seat and (
+                self.object.status == Registration.STATUS_CANCELLED
+                or previous_event_id != self.object.event_id
+            ):
+                offer_next_waitlisted(previous_event_id)
         return response
 
 
@@ -175,7 +336,15 @@ class RegistrationDeleteView(AdministratorRequiredMixin, DeleteView):
                 "Cette inscription possède des présences enregistrées. Supprimez d’abord les brouillons ; les entrées effectuées doivent être conservées.",
             )
             return HttpResponseRedirect(self.get_success_url())
-        return super().form_valid(form)
+        event_id = self.object.event_id
+        had_seat = self.object.status not in (
+            Registration.STATUS_CANCELLED,
+            Registration.STATUS_WAITLISTED,
+        )
+        response = super().form_valid(form)
+        if had_seat:
+            offer_next_waitlisted(event_id)
+        return response
 
 
 class ParticipantRegistrationListView(LoginRequiredMixin, PaginationOptionsMixin, ListView):
@@ -184,6 +353,7 @@ class ParticipantRegistrationListView(LoginRequiredMixin, PaginationOptionsMixin
     context_object_name = "registrations"
 
     def get_queryset(self):
+        process_expired_waitlist_offers()
         return (
             Registration.objects.filter(user=self.request.user)
             .annotate(
@@ -203,6 +373,10 @@ class ParticipantRegistrationCreateView(LoginRequiredMixin, CreateView):
     template_name = "registration_access/participants/registration_form.html"
     form_class = ParticipantRegistrationForm
     success_url = reverse_lazy("registration_access:my_registrations")
+
+    def dispatch(self, request, *args, **kwargs):
+        process_expired_waitlist_offers()
+        return super().dispatch(request, *args, **kwargs)
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
@@ -233,50 +407,85 @@ class ParticipantRegistrationCreateView(LoginRequiredMixin, CreateView):
 
     def form_valid(self, form):
         form.instance.user = self.request.user
-        form.instance.status = Registration.STATUS_PENDING
         form.instance.payment_status = Registration.PAYMENT_PENDING
+        join_waitlist = form.cleaned_data["join_waitlist"]
         with transaction.atomic():
+
             from events_program.models import Event
 
             event = Event.objects.select_for_update().filter(
                 pk=form.cleaned_data["event_id"]
             ).first()
-            if event is not None:
-                try:
-                    validate_event_registration(event, self.request.user)
-                except ValidationError as error:
-                    form.add_error("event_id", error)
-                    return self.form_invalid(form)
+            if event is None:
+                form.add_error("event_id", "Cet événement n’est plus disponible.")
+                return self.form_invalid(form)
+            try:
+                validate_event_registration(
+                    event,
+                    self.request.user,
+                    allow_waitlist=join_waitlist,
+                )
+            except ValidationError as error:
+                form.add_error("event_id", error)
+                return self.form_invalid(form)
+            is_full = event_registration_count(event.pk) >= event.capacity
+            if is_full and not join_waitlist:
+                form.add_error(
+                    "event_id",
+                    "La capacité maximale de cet événement est atteinte.",
+                )
+                return self.form_invalid(form)
+            form.instance.status = (
+                Registration.STATUS_WAITLISTED
+                if is_full
+                else Registration.STATUS_PENDING
+            )
             response = super().form_valid(form)
             create_registration_ticket(self.object)
-        messages.success(
-            self.request,
-            "Votre demande est enregistrée. Retrouvez votre billet pour le confirmer gratuitement ou simuler le paiement ; aucun débit réel n’est effectué.",
-        )
+        if self.object.status == Registration.STATUS_WAITLISTED:
+            messages.success(
+                self.request,
+                "Vous êtes sur la liste d’attente. Nous vous contacterons si une place se libère.",
+            )
+        else:
+            messages.success(
+                self.request,
+                "Votre demande est enregistrée. Retrouvez votre billet pour le confirmer gratuitement ou simuler le paiement ; aucun débit réel n’est effectué.",
+            )
         return response
 
 
 class ParticipantRegistrationCancelView(LoginRequiredMixin, View):
     def post(self, request, pk):
+        process_expired_waitlist_offers()
         registration = get_object_or_404(
             Registration,
             pk=pk,
             user=request.user,
         )
         can_cancel = (
-            registration.status == Registration.STATUS_PENDING
+            registration.status in (
+                Registration.STATUS_PENDING,
+                Registration.STATUS_WAITLISTED,
+                Registration.STATUS_OFFERED,
+            )
             and registration.payment_status == Registration.PAYMENT_PENDING
             and not registration.tickets.filter(attendances__isnull=False).exists()
         )
         if not can_cancel:
             messages.error(
                 request,
-                "Seule une inscription en attente de paiement peut être annulée ici. Contactez l’administration pour toute autre demande.",
+                "Seule une inscription en attente ou une place proposée peut être annulée ici.",
             )
         else:
+            event_id = registration.event_id
             registration.status = Registration.STATUS_CANCELLED
-            registration.save(update_fields=["status"])
+            registration.waitlist_offer_expires_at = None
+            registration.save(
+                update_fields=("status", "waitlist_offer_expires_at"),
+            )
             sync_registration_tickets(registration)
+            offer_next_waitlisted(event_id)
             messages.success(request, "Votre inscription a été annulée.")
         return redirect("registration_access:my_registrations")
 
@@ -285,14 +494,22 @@ class ParticipantRegistrationConfirmView(LoginRequiredMixin, FormView):
     template_name = "registration_access/participants/payment_form.html"
 
     def dispatch(self, request, *args, **kwargs):
+        process_expired_waitlist_offers()
         self.registration = get_object_or_404(
             Registration.objects.prefetch_related("tickets"),
             pk=kwargs["pk"],
             user=request.user,
         )
         self.tickets = list(self.registration.tickets.all().order_by("pk"))
+        if self.registration.status == Registration.STATUS_WAITLISTED:
+            messages.info(
+                request,
+                "Vous êtes sur la liste d’attente. Attendez qu’une place vous soit proposée.",
+            )
+            return redirect("registration_access:my_registrations")
         if (
-            self.registration.status != Registration.STATUS_PENDING
+            self.registration.status
+            not in (Registration.STATUS_PENDING, Registration.STATUS_OFFERED)
             or self.registration.payment_status != Registration.PAYMENT_PENDING
         ):
             messages.info(request, "Cette inscription a déjà été traitée.")
@@ -321,6 +538,7 @@ class ParticipantRegistrationConfirmView(LoginRequiredMixin, FormView):
             tickets=self.tickets,
             total_amount=self.total_amount,
             payment_required=self.payment_required,
+            waitlist_offer_expires_at=self.registration.waitlist_offer_expires_at,
         )
         return context
 
@@ -343,6 +561,7 @@ class ParticipantRegistrationConfirmView(LoginRequiredMixin, FormView):
                 )
             else:
                 messages.success(self.request, "Votre billet gratuit est confirmé.")
+            _send_confirmation_email(self.request, registration.pk)
         return redirect("registration_access:my_tickets")
 
 
@@ -352,6 +571,7 @@ class ParticipantTicketListView(LoginRequiredMixin, PaginationOptionsMixin, List
     context_object_name = "tickets"
 
     def get_queryset(self):
+        process_expired_waitlist_offers()
         return Ticket.objects.filter(
             registration__user=self.request.user
         ).select_related("registration")
@@ -437,6 +657,27 @@ class TicketDetailView(AdministratorRequiredMixin, DetailView):
         return context
 
 
+class TicketPdfView(LoginRequiredMixin, View):
+    def get_queryset(self):
+        queryset = Ticket.objects.select_related("registration__user")
+        if not self.request.user.is_administrator:
+            queryset = queryset.filter(registration__user=self.request.user)
+        return queryset
+
+    def get(self, request, *args, **kwargs):
+        ticket = get_object_or_404(self.get_queryset(), pk=kwargs["pk"])
+        if not ticket_is_ready_for_qr(ticket):
+            messages.error(request, "Ce billet n’est pas encore valide pour le téléchargement.")
+            if request.user.is_administrator:
+                return redirect(
+                    "registration_access:entity_detail",
+                    entity="tickets",
+                    pk=ticket.pk,
+                )
+            return redirect("registration_access:my_ticket_detail", pk=ticket.pk)
+        return ticket_pdf_response(ticket)
+
+
 class TicketCreateView(AdministratorRequiredMixin, CreateView):
     model = Ticket
     template_name = "registration_access/tickets/forms.html"
@@ -467,7 +708,7 @@ class TicketDeleteView(AdministratorRequiredMixin, DeleteView):
         return super().form_valid(form)
 
 
-class AttendanceListView(RegistrationAccessListView):
+class AttendanceListView(CsvExportMixin, RegistrationAccessListView):
     model = Attendance
     template_name = "registration_access/attendances/list.html"
     context_object_name = "attendances"
@@ -508,6 +749,44 @@ class AttendanceListView(RegistrationAccessListView):
 
         return queryset
 
+    def export_csv(self, queryset):
+        def attendance_state(attendance):
+            if attendance.check_out:
+                return "Sortie effectuée"
+            if attendance.check_in:
+                return "Sur place"
+            return "Non pointée"
+
+        return self.csv_response(
+            "presences.csv",
+            (
+                "Billet",
+                "Participant",
+                "E-mail",
+                "Événement",
+                "Point d’accès",
+                "Localisation",
+                "Entrée",
+                "Sortie",
+                "État",
+            ),
+            (
+                (
+                    attendance.ticket.code,
+                    attendance.ticket.registration.user.get_full_name()
+                    or attendance.ticket.registration.user.email,
+                    attendance.ticket.registration.user.email,
+                    attendance.ticket.registration.event_id,
+                    attendance.access_point.name,
+                    attendance.access_point.location,
+                    attendance.check_in.isoformat() if attendance.check_in else "",
+                    attendance.check_out.isoformat() if attendance.check_out else "",
+                    attendance_state(attendance),
+                )
+                for attendance in queryset
+            ),
+        )
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context.update({
@@ -525,6 +804,56 @@ class AttendanceListView(RegistrationAccessListView):
                     filter=Q(check_in__isnull=True, check_out__isnull=True),
                 ),
             ),
+        })
+        return context
+
+
+class AttendanceReportView(AdministratorRequiredMixin, TemplateView):
+    template_name = "registration_access/attendances/report.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        attendance_totals = {
+            row["event_id"]: row
+            for row in Attendance.objects.filter(
+                check_in__isnull=False,
+            )
+            .values(event_id=F("ticket__registration__event_id"))
+            .annotate(
+                entered=Count("pk"),
+                exited=Count("pk", filter=Q(check_out__isnull=False)),
+                on_site=Count("pk", filter=Q(check_out__isnull=True)),
+            )
+        }
+        events = list(Event.objects.order_by("start_date", "title"))
+        event_ids = {event.pk for event in events}
+        report_rows = [
+            {
+                "event_id": event.pk,
+                "event_title": event.title,
+                **attendance_totals.pop(
+                    event.pk,
+                    {"entered": 0, "exited": 0, "on_site": 0},
+                ),
+            }
+            for event in events
+        ]
+        report_rows.extend(
+            {
+                "event_id": event_id,
+                "event_title": f"Événement {event_id}",
+                **totals,
+            }
+            for event_id, totals in sorted(attendance_totals.items())
+            if event_id not in event_ids
+        )
+        context.update({
+            "report_rows": report_rows,
+            "report_totals": {
+                "entered": sum(row["entered"] for row in report_rows),
+                "exited": sum(row["exited"] for row in report_rows),
+                "on_site": sum(row["on_site"] for row in report_rows),
+            },
         })
         return context
 

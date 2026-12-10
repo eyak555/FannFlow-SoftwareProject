@@ -1,17 +1,22 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 import base64
+import csv
+import io
 from datetime import timedelta
 from decimal import Decimal
 
 from events_program.models import Event
 
 from .models import AccessPoint, Attendance, Registration, Ticket
+from .services import process_expired_waitlist_offers
 
 
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
 class RegistrationAccessCrudTests(TestCase):
     def setUp(self):
         user_model = get_user_model()
@@ -209,6 +214,111 @@ class RegistrationAccessCrudTests(TestCase):
         self.assertEqual(response.context["registration_stats"]["total"], 2)
         self.assertContains(response, "status-pill--success")
         self.assertContains(response, "Filtres actifs")
+        self.assertContains(
+            response,
+            "?q=13&amp;status=confirmed&amp;payment=paid&amp;export=csv",
+        )
+
+    def test_registration_list_sorts_by_date_name_and_status_in_both_directions(self):
+        alpha_user = get_user_model().objects.create_user(
+            email="alpha@example.test",
+            first_name="Ada",
+            last_name="Alpha",
+            password="test-password",
+        )
+        zulu_user = get_user_model().objects.create_user(
+            email="zulu@example.test",
+            first_name="Zoe",
+            last_name="Zulu",
+            password="test-password",
+        )
+        alpha = Registration.objects.create(
+            user=alpha_user,
+            event_id=13,
+            status=Registration.STATUS_PENDING,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        zulu = Registration.objects.create(
+            user=zulu_user,
+            event_id=14,
+            status=Registration.STATUS_CANCELLED,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        registrations = [self.registration, alpha, zulu]
+
+        now = timezone.now()
+        for offset, registration in enumerate(registrations):
+            Registration.objects.filter(pk=registration.pk).update(
+                registration_date=now + timedelta(days=offset)
+            )
+
+        list_url = reverse("registration_access:entity_list", args=["registrations"])
+        cases = (
+            ("name", "asc", [alpha.pk, self.registration.pk, zulu.pk]),
+            ("name", "desc", [zulu.pk, self.registration.pk, alpha.pk]),
+            ("status", "asc", [zulu.pk, self.registration.pk, alpha.pk]),
+            ("status", "desc", [alpha.pk, self.registration.pk, zulu.pk]),
+            ("date", "asc", [self.registration.pk, alpha.pk, zulu.pk]),
+            ("date", "desc", [zulu.pk, alpha.pk, self.registration.pk]),
+        )
+        for sort, order, expected_ids in cases:
+            with self.subTest(sort=sort, order=order):
+                response = self.client.get(list_url, {"sort": sort, "order": order})
+                self.assertEqual(
+                    [registration.pk for registration in response.context["registrations"]],
+                    expected_ids,
+                )
+
+    def test_registration_csv_export_uses_filters_and_exports_all_matching_rows(self):
+        matching = Registration.objects.create(
+            user=self.user,
+            event_id=13,
+            status=Registration.STATUS_CONFIRMED,
+            ticket_type=Registration.TICKET_TYPE_VIP,
+            payment_status=Registration.PAYMENT_PAID,
+        )
+        Registration.objects.create(
+            user=self.user,
+            event_id=14,
+            status=Registration.STATUS_PENDING,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        response = self.client.get(
+            reverse("registration_access:entity_list", args=["registrations"]),
+            {
+                "status": Registration.STATUS_CONFIRMED,
+                "payment": Registration.PAYMENT_PAID,
+                "q": "13",
+                "page": 99,
+                "export": "csv",
+            },
+        )
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+
+        self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+        self.assertIn('filename="inscriptions.csv"', response["Content-Disposition"])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0], str(matching.pk))
+        self.assertEqual(rows[1][3], "13")
+
+    def test_attendance_csv_export_uses_search_and_state_filters(self):
+        checked_in = Attendance.objects.create(
+            ticket=self.ticket,
+            access_point=self.access_point,
+            check_in=timezone.now(),
+        )
+        response = self.client.get(
+            reverse("registration_access:entity_list", args=["attendances"]),
+            {"q": "Entrée principale", "state": "checked_in", "export": "csv"},
+        )
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+
+        self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+        self.assertIn('filename="presences.csv"', response["Content-Disposition"])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0], checked_in.ticket.code)
+        self.assertEqual(rows[1][4], "Entrée principale")
+        self.assertEqual(rows[1][8], "Sur place")
 
     def test_ticket_list_search_and_filters(self):
         used_ticket = Ticket.objects.create(
@@ -243,6 +353,323 @@ class RegistrationAccessCrudTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(list(response.context["attendances"]), [checked_in])
         self.assertEqual(response.context["attendance_stats"]["on_site"], 1)
+        self.assertContains(
+            response,
+            "?q=Entr%C3%A9e+principale&amp;state=checked_in&amp;export=csv",
+        )
+
+    def test_attendance_report_summarizes_entries_exits_and_current_occupancy(self):
+        now = timezone.now()
+        Attendance.objects.create(
+            ticket=self.ticket,
+            access_point=self.access_point,
+            check_in=now,
+        )
+        exited_ticket = Ticket.objects.create(
+            registration=self.registration,
+            price="25.00",
+            status=Ticket.STATUS_USED,
+        )
+        Attendance.objects.create(
+            ticket=exited_ticket,
+            access_point=self.access_point,
+            check_in=now - timedelta(hours=1),
+            check_out=now,
+        )
+        empty_event = self.make_event(pk=13, title="Événement sans présence")
+
+        response = self.client.get(
+            reverse("registration_access:attendance_report")
+        )
+
+        self.assertEqual(response.status_code, 200)
+        report_by_event = {
+            row["event_id"]: row for row in response.context["report_rows"]
+        }
+        self.assertEqual(
+            {
+                key: report_by_event[self.event.pk][key]
+                for key in ("entered", "exited", "on_site")
+            },
+            {"entered": 2, "exited": 1, "on_site": 1},
+        )
+        self.assertEqual(
+            {
+                key: report_by_event[empty_event.pk][key]
+                for key in ("entered", "exited", "on_site")
+            },
+            {"entered": 0, "exited": 0, "on_site": 0},
+        )
+        self.assertEqual(
+            response.context["report_totals"],
+            {"entered": 2, "exited": 1, "on_site": 1},
+        )
+
+    def test_participant_can_join_waitlist_when_event_is_full(self):
+        self.event.capacity = 1
+        self.event.save(update_fields=("capacity",))
+        waitlisted_user = get_user_model().objects.create_user(
+            email="waitlisted@example.test",
+            first_name="Wendy",
+            last_name="Waiting",
+            password="test-password",
+        )
+        self.client.force_login(waitlisted_user)
+
+        response = self.client.post(
+            reverse("registration_access:registration_request"),
+            {
+                "event_id": self.event.pk,
+                "ticket_type": Registration.TICKET_TYPE_STANDARD,
+                "join_waitlist": "on",
+            },
+            follow=True,
+        )
+
+        registration = Registration.objects.get(user=waitlisted_user)
+        ticket = registration.tickets.get()
+        self.assertContains(response, "Vous êtes sur la liste d’attente")
+        self.assertEqual(registration.status, Registration.STATUS_WAITLISTED)
+        self.assertEqual(ticket.status, Ticket.STATUS_PENDING)
+
+    def test_admin_confirmation_emails_the_available_ticket_after_commit(self):
+        registration = Registration.objects.create(
+            user=self.user,
+            event_id=self.event.pk,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        ticket = Ticket.objects.create(
+            registration=registration,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            response = self.client.post(
+                reverse(
+                    "registration_access:entity_update",
+                    args=["registrations", registration.pk],
+                ),
+                {
+                    "user": self.user.pk,
+                    "event_id": self.event.pk,
+                    "status": Registration.STATUS_CONFIRMED,
+                    "ticket_type": Registration.TICKET_TYPE_STANDARD,
+                    "payment_status": Registration.PAYMENT_PAID,
+                },
+            )
+
+        registration.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(registration.status, Registration.STATUS_CONFIRMED)
+        self.assertEqual(ticket.status, Ticket.STATUS_AVAILABLE)
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+        self.assertEqual(
+            mail.outbox[0].attachments[0][0],
+            f"billet-{ticket.code}.pdf",
+        )
+
+    def test_cancellation_offers_the_next_waitlisted_place_in_fifo_order(self):
+        self.event.capacity = 2
+        self.event.save(update_fields=("capacity",))
+        cancelling_user = get_user_model().objects.create_user(
+            email="cancel-seat@example.test",
+            first_name="Casey",
+            last_name="Cancelling",
+            password="test-password",
+        )
+        first_waitlisted_user = get_user_model().objects.create_user(
+            email="first-waitlisted@example.test",
+            first_name="First",
+            last_name="Waiting",
+            password="test-password",
+        )
+        second_waitlisted_user = get_user_model().objects.create_user(
+            email="second-waitlisted@example.test",
+            first_name="Second",
+            last_name="Waiting",
+            password="test-password",
+        )
+        cancellable = Registration.objects.create(
+            user=cancelling_user,
+            event_id=self.event.pk,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        Ticket.objects.create(
+            registration=cancellable,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+        first_waitlisted = Registration.objects.create(
+            user=first_waitlisted_user,
+            event_id=self.event.pk,
+            status=Registration.STATUS_WAITLISTED,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        Ticket.objects.create(
+            registration=first_waitlisted,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+        second_waitlisted = Registration.objects.create(
+            user=second_waitlisted_user,
+            event_id=self.event.pk,
+            status=Registration.STATUS_WAITLISTED,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        Ticket.objects.create(
+            registration=second_waitlisted,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+        self.client.force_login(cancelling_user)
+
+        before_offer = timezone.now()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                reverse("registration_access:registration_cancel", args=[cancellable.pk])
+            )
+        after_offer = timezone.now()
+
+        first_waitlisted.refresh_from_db()
+        second_waitlisted.refresh_from_db()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(first_waitlisted.status, Registration.STATUS_OFFERED)
+        self.assertGreaterEqual(
+            first_waitlisted.waitlist_offer_expires_at,
+            before_offer + timedelta(hours=24),
+        )
+        self.assertLessEqual(
+            first_waitlisted.waitlist_offer_expires_at,
+            after_offer + timedelta(hours=24),
+        )
+        self.assertEqual(second_waitlisted.status, Registration.STATUS_WAITLISTED)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [first_waitlisted_user.email])
+        self.assertIn("Une place est disponible", mail.outbox[0].subject)
+
+    def test_participant_can_accept_an_unexpired_waitlist_offer(self):
+        registration = Registration.objects.create(
+            user=self.user,
+            event_id=self.event.pk,
+            status=Registration.STATUS_OFFERED,
+            waitlist_offer_expires_at=timezone.now() + timedelta(hours=1),
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        ticket = Ticket.objects.create(
+            registration=registration,
+            price="0.00",
+            status=Ticket.STATUS_PENDING,
+        )
+        self.client.force_login(self.user)
+        confirmation_url = reverse(
+            "registration_access:registration_confirm",
+            args=[registration.pk],
+        )
+
+        page = self.client.get(confirmation_url)
+        self.assertContains(page, "Cette place vous est réservée")
+        response = self.client.post(
+            confirmation_url,
+            {"confirmation": "on"},
+            follow=True,
+        )
+
+        registration.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertContains(response, "Votre billet gratuit est confirmé.")
+        self.assertEqual(registration.status, Registration.STATUS_CONFIRMED)
+        self.assertIsNone(registration.waitlist_offer_expires_at)
+        self.assertEqual(ticket.status, Ticket.STATUS_AVAILABLE)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_expired_waitlist_offer_is_cancelled_and_next_person_is_notified(self):
+        now = timezone.now()
+        expired_user = get_user_model().objects.create_user(
+            email="expired-offer@example.test",
+            first_name="Expired",
+            last_name="Offer",
+            password="test-password",
+        )
+        next_user = get_user_model().objects.create_user(
+            email="next-waitlisted@example.test",
+            first_name="Next",
+            last_name="Waiting",
+            password="test-password",
+        )
+        expired = Registration.objects.create(
+            user=expired_user,
+            event_id=self.event.pk,
+            status=Registration.STATUS_OFFERED,
+            waitlist_offer_expires_at=now - timedelta(minutes=1),
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        expired_ticket = Ticket.objects.create(
+            registration=expired,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+        next_registration = Registration.objects.create(
+            user=next_user,
+            event_id=self.event.pk,
+            status=Registration.STATUS_WAITLISTED,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        Ticket.objects.create(
+            registration=next_registration,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            expired_count = process_expired_waitlist_offers(now=now)
+
+        expired.refresh_from_db()
+        expired_ticket.refresh_from_db()
+        next_registration.refresh_from_db()
+        self.assertEqual(expired_count, 1)
+        self.assertEqual(expired.status, Registration.STATUS_CANCELLED)
+        self.assertEqual(expired_ticket.status, Ticket.STATUS_CANCELLED)
+        self.assertEqual(next_registration.status, Registration.STATUS_OFFERED)
+        self.assertEqual(
+            next_registration.waitlist_offer_expires_at,
+            now + timedelta(hours=24),
+        )
+        self.assertEqual(mail.outbox[0].to, [next_user.email])
+
+    def test_ticket_pdf_is_downloadable_only_by_its_owner_or_an_admin(self):
+        pdf_url = reverse("registration_access:ticket_pdf", args=[self.ticket.pk])
+        admin_response = self.client.get(pdf_url)
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertEqual(admin_response["Content-Type"], "application/pdf")
+        self.assertIn(b"%PDF", admin_response.content[:10])
+        self.assertIn(b"/Subtype /Image", admin_response.content)
+        self.assertIn(
+            f'filename="billet-{self.ticket.code}.pdf"',
+            admin_response["Content-Disposition"],
+        )
+
+        self.client.force_login(self.user)
+        owner_response = self.client.get(pdf_url)
+        self.assertEqual(owner_response.status_code, 200)
+        self.assertContains(
+            self.client.get(
+                reverse("registration_access:my_ticket_detail", args=[self.ticket.pk])
+            ),
+            "Télécharger le billet PDF",
+        )
+
+        other_user = get_user_model().objects.create_user(
+            email="pdf-other@example.test",
+            first_name="Other",
+            last_name="Participant",
+            password="test-password",
+        )
+        self.client.force_login(other_user)
+        self.assertEqual(self.client.get(pdf_url).status_code, 404)
 
     def test_access_point_list_search_and_capacity_summary(self):
         response = self.client.get(
@@ -790,6 +1217,14 @@ class RegistrationAccessCrudTests(TestCase):
             Registration.PAYMENT_NOT_REQUIRED,
         )
         self.assertEqual(ticket.status, Ticket.STATUS_AVAILABLE)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+        attachment_name, attachment_content, attachment_type = (
+            mail.outbox[0].attachments[0]
+        )
+        self.assertEqual(attachment_name, f"billet-{ticket.code}.pdf")
+        self.assertTrue(attachment_content.startswith(b"%PDF"))
+        self.assertEqual(attachment_type, "application/pdf")
 
         response = self.client.get(
             reverse("registration_access:my_ticket_detail", args=[ticket.pk])

@@ -26,7 +26,14 @@
           <tr>
             <td>Événement {{ registration.event_id }}</td>
             <td>{{ registration.get_ticket_type_display }}</td>
-            <td>{{ registration.get_status_display }}</td>
+            <td>
+              {{ registration.get_status_display }}
+              {% if registration.status == "offered" %}
+                <small>Répondez avant le {{ registration.waitlist_offer_expires_at|date:"d/m/Y à H:i" }}.</small>
+              {% elif registration.status == "waitlisted" %}
+                <small>Nous vous contacterons si une place se libère.</small>
+              {% endif %}
+            </td>
             <td>{{ registration.get_payment_status_display }}</td>
             <td>
               {% for ticket in registration.tickets.all %}
@@ -34,9 +41,20 @@
               {% empty %}En préparation{% endfor %}
             </td>
             <td>
-              {% if registration.status == "pending" and registration.payment_status == "pending" %}
+              {% if registration.status == "pending" or registration.status == "offered" %}
+                {% if registration.payment_status == "pending" %}
+                  <div class="table-actions">
+                    <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' registration.pk %}">
+                      {% if registration.status == "offered" %}Accepter la place{% elif registration.requires_payment %}Payer{% else %}Confirmer{% endif %}
+                    </a>
+                    <form method="post" action="{% url 'registration_access:registration_cancel' registration.pk %}">
+                      {% csrf_token %}
+                      <button class="table-action table-action--delete" type="submit">Annuler l’inscription</button>
+                    </form>
+                  </div>
+                {% endif %}
+              {% elif registration.status == "waitlisted" %}
                 <div class="table-actions">
-                  <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' registration.pk %}">{% if registration.requires_payment %}Payer{% else %}Confirmer{% endif %}</a>
                   <form method="post" action="{% url 'registration_access:registration_cancel' registration.pk %}">
                     {% csrf_token %}
                     <button class="table-action table-action--delete" type="submit">Annuler l’inscription</button>
