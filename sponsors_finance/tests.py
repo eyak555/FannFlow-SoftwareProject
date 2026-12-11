@@ -1,5 +1,7 @@
+import csv
 from datetime import timedelta
 from decimal import Decimal
+from io import StringIO
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -182,6 +184,17 @@ class FinanceFrontendTests(TestCase):
                         reverse(f"sponsors_finance:{name}", args=args)
                     )
                     self.assertEqual(response.status_code, 200)
+                    self.assertContains(response, 'class="sponsors-nav"')
+
+    def test_module_navigation_highlights_current_page_and_entity(self):
+        home = self.client.get(reverse("sponsors_finance:home"))
+        self.assertContains(home, 'aria-current="page"')
+
+        expenses = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["expenses"])
+        )
+        self.assertContains(expenses, 'aria-current="location"')
+        self.assertContains(expenses, ">Dépenses</a>")
 
     def test_sponsor_manager_can_create_sponsor(self):
         response = self.client.post(
@@ -239,6 +252,15 @@ class FinanceFrontendTests(TestCase):
             ).status_code,
             403,
         )
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "sponsors_finance:entity_export",
+                    args=["sponsors", "csv"],
+                )
+            ).status_code,
+            403,
+        )
 
     def test_sponsor_manager_is_scoped_to_finance_module(self):
         self.assertEqual(
@@ -253,3 +275,246 @@ class FinanceFrontendTests(TestCase):
             self.client.get(reverse("users_teams:home")).status_code,
             403,
         )
+
+    def test_partnership_filters_combine_and_sort_safely(self):
+        highest_value = Partnership.objects.create(
+            sponsor=self.sponsor,
+            event=self.event,
+            package=self.package,
+            amount=Decimal("800.00"),
+            start_date=timezone.localdate(),
+            end_date=timezone.localdate() + timedelta(days=30),
+        )
+        response = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["partnerships"]),
+            {
+                "q": "Frontend",
+                "sponsor": str(self.sponsor.pk),
+                "event": str(self.event.pk),
+                "package": str(self.package.pk),
+                "status": Partnership.Status.PENDING,
+                "start_date": timezone.localdate().isoformat(),
+                "end_date": (timezone.localdate() + timedelta(days=30)).isoformat(),
+                "sort": "amount",
+                "order": "desc",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["page_obj"].paginator.count, 2)
+        self.assertEqual(
+            response.context["page_obj"].object_list[0],
+            highest_value,
+        )
+        self.assertEqual(response.context["selected_order"], "desc")
+
+    def test_expense_date_filters_and_invalid_sort_are_validated(self):
+        matching = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["expenses"]),
+            {
+                "q": "Catering",
+                "event": str(self.event.pk),
+                "category": Expense.Category.CATERING,
+                "date_from": timezone.localdate().isoformat(),
+                "date_to": timezone.localdate().isoformat(),
+                "sort": "not-a-field",
+                "order": "desc",
+            },
+        )
+
+        self.assertEqual(matching.status_code, 200)
+        self.assertEqual(matching.context["page_obj"].paginator.count, 1)
+        self.assertEqual(matching.context["selected_sort"], "date")
+
+        invalid_date = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["expenses"]),
+            {"date_from": "not-a-date"},
+        )
+        self.assertEqual(invalid_date.context["page_obj"].paginator.count, 0)
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "sponsors_finance:entity_export",
+                    args=["expenses", "csv"],
+                ),
+                {"date_from": "not-a-date"},
+            ).status_code,
+            400,
+        )
+
+    def test_package_type_and_price_sort_and_budget_event_sort_filters(self):
+        silver = SponsorshipPackage.objects.create(
+            package_name=SponsorshipPackage.PackageName.SILVER,
+            description="Une option argentée complète",
+            price=Decimal("300.00"),
+            benefits=["Visibilité"],
+        )
+        bronze = SponsorshipPackage.objects.create(
+            package_name=SponsorshipPackage.PackageName.BRONZE,
+            description="Offre bronze",
+            price=Decimal("100.00"),
+            benefits=["Logo"],
+        )
+        platinum = SponsorshipPackage.objects.create(
+            package_name=SponsorshipPackage.PackageName.PLATINUM,
+            description="Offre premium",
+            price=Decimal("700.00"),
+            benefits=["Scène"],
+        )
+        package_match = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["sponsorship-packages"]),
+            {"q": "argentée", "package_type": "Silver"},
+        )
+        self.assertEqual(package_match.context["page_obj"].object_list[0], silver)
+
+        ascending = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["sponsorship-packages"]),
+            {"sort": "price", "order": "asc"},
+        )
+        descending = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["sponsorship-packages"]),
+            {"sort": "price", "order": "desc"},
+        )
+        self.assertEqual(ascending.context["page_obj"].object_list[0], bronze)
+        self.assertEqual(descending.context["page_obj"].object_list[0], platinum)
+
+        second_event = Event.objects.create(
+            title="Second budget event",
+            description="Second event for budget sorting",
+            event_type=Event.EventType.OTHER,
+            start_date=self.event.start_date + timedelta(days=5),
+            end_date=self.event.end_date + timedelta(days=5),
+            registration_deadline=self.event.registration_deadline + timedelta(days=5),
+            capacity=20,
+            location="Second venue",
+        )
+        second_budget = Budget.objects.create(
+            event=second_event,
+            planned_amount=Decimal("2000.00"),
+        )
+        budgets = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["budgets"]),
+            {
+                "q": "Second budget",
+                "event": str(second_event.pk),
+                "sort": "planned_amount",
+                "order": "desc",
+            },
+        )
+        self.assertEqual(budgets.context["page_obj"].object_list[0], second_budget)
+
+    def test_expense_amount_sorts_in_both_directions(self):
+        most_expensive = Expense.objects.create(
+            event=self.event,
+            category=Expense.Category.EQUIPMENT,
+            amount=Decimal("300.00"),
+            date=timezone.localdate() + timedelta(days=1),
+            description="Equipment hire",
+        )
+        url = reverse("sponsors_finance:entity_list", args=["expenses"])
+        ascending = self.client.get(url, {"sort": "amount", "order": "asc"})
+        descending = self.client.get(url, {"sort": "amount", "order": "desc"})
+
+        self.assertEqual(ascending.context["page_obj"].object_list[0], self.expense)
+        self.assertEqual(
+            descending.context["page_obj"].object_list[0],
+            most_expensive,
+        )
+
+    def test_sponsor_search_filter_sort_and_pagination_preserve_filters(self):
+        for index in range(21):
+            Sponsor.objects.create(
+                company_name=f"Technology Sponsor {index:02}",
+                industry="Technology",
+                email=f"technology-{index}@example.com",
+                phone=f"+216 20 {index:06}",
+                address="Tunis",
+                target_audience="Music fans",
+            )
+        first_page = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["sponsors"]),
+            {
+                "q": "Technology Sponsor",
+                "industry": "Technology",
+                "sort": "company_name",
+                "order": "asc",
+            },
+        )
+        self.assertEqual(first_page.context["page_obj"].paginator.count, 21)
+        self.assertEqual(first_page.context["page_obj"].number, 1)
+        self.assertIn("industry=Technology", first_page.content.decode())
+        self.assertIn("page=2", first_page.content.decode())
+
+        second_page = self.client.get(
+            reverse("sponsors_finance:entity_list", args=["sponsors"]),
+            {
+                "q": "Technology Sponsor",
+                "industry": "Technology",
+                "sort": "company_name",
+                "order": "asc",
+                "page": "2",
+            },
+        )
+        self.assertEqual(second_page.context["page_obj"].number, 2)
+
+    def test_csv_exports_include_bom_and_filtered_records_for_every_entity(self):
+        filters = {
+            "sponsors": {"q": "Frontend"},
+            "sponsorship-packages": {"q": "Gold package"},
+            "partnerships": {"q": "Frontend"},
+            "expenses": {"q": "Catering"},
+            "budgets": {"q": "Frontend"},
+        }
+        for entity, params in filters.items():
+            with self.subTest(entity=entity):
+                response = self.client.get(
+                    reverse(
+                        "sponsors_finance:entity_export",
+                        args=[entity, "csv"],
+                    ),
+                    params,
+                )
+                content = b"".join(response.streaming_content)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(content.startswith(b"\xef\xbb\xbf"))
+                rows = list(csv.reader(StringIO(content.decode("utf-8-sig"))))
+                self.assertEqual(len(rows), 2)
+                self.assertIn("attachment;", response["Content-Disposition"])
+
+    def test_pdf_exports_are_real_pdfs_and_support_multiple_pages(self):
+        for index in range(36):
+            Sponsor.objects.create(
+                company_name=f"Équipe partenaire {index:02}",
+                industry="Arts",
+                email=f"partner-{index}@example.com",
+                phone=f"+216 20 {index:06}",
+                address="Tunis",
+                target_audience="Public",
+            )
+        response = self.client.get(
+            reverse(
+                "sponsors_finance:entity_export",
+                args=["sponsors", "pdf"],
+            ),
+            {"q": "Équipe partenaire"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        self.assertIn(b"Page 2", response.content)
+
+        for entity in (
+            "sponsorship-packages",
+            "partnerships",
+            "expenses",
+            "budgets",
+        ):
+            with self.subTest(entity=entity):
+                export = self.client.get(
+                    reverse(
+                        "sponsors_finance:entity_export",
+                        args=[entity, "pdf"],
+                    )
+                )
+                self.assertEqual(export.status_code, 200)
+                self.assertTrue(export.content.startswith(b"%PDF"))

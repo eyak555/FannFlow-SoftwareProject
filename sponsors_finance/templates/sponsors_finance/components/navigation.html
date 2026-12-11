@@ -1,0 +1,16 @@
+<nav class="sponsors-nav" aria-label="Sponsors & Finance">
+  <div class="sponsors-nav__links">
+    <a href="{% url 'sponsors_finance:home' %}"
+       {% if request.resolver_match.url_name == "home" %}aria-current="page"{% endif %}>Vue d’ensemble</a>
+    <a href="{% url 'sponsors_finance:entity_list' 'sponsors' %}"
+       {% if request.resolver_match.kwargs.entity == "sponsors" %}aria-current="location"{% endif %}>Sponsors</a>
+    <a href="{% url 'sponsors_finance:entity_list' 'partnerships' %}"
+       {% if request.resolver_match.kwargs.entity == "partnerships" %}aria-current="location"{% endif %}>Partenariats</a>
+    <a href="{% url 'sponsors_finance:entity_list' 'sponsorship-packages' %}"
+       {% if request.resolver_match.kwargs.entity == "sponsorship-packages" %}aria-current="location"{% endif %}>Forfaits</a>
+    <a href="{% url 'sponsors_finance:entity_list' 'budgets' %}"
+       {% if request.resolver_match.kwargs.entity == "budgets" %}aria-current="location"{% endif %}>Budgets</a>
+    <a href="{% url 'sponsors_finance:entity_list' 'expenses' %}"
+       {% if request.resolver_match.kwargs.entity == "expenses" %}aria-current="location"{% endif %}>Dépenses</a>
+  </div>
+</nav>

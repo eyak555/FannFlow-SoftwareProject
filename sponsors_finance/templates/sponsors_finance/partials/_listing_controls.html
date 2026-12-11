@@ -1,0 +1,128 @@
+<form class="search-panel" method="get" role="search" aria-label="Rechercher, filtrer et trier">
+  <div class="search-panel__main">
+    <div class="field">
+      <label for="listing-search">Recherche</label>
+      <input class="ff-input" type="search" id="listing-search" name="q" value="{{ search }}" placeholder="Rechercher…">
+    </div>
+
+    {% if entity_slug == "sponsors" %}
+      <div class="field">
+        <label for="listing-industry">Secteur</label>
+        <select class="ff-input" id="listing-industry" name="industry">
+          <option value="">Tous les secteurs</option>
+          {% for industry in industry_choices %}
+            <option value="{{ industry }}" {% if selected_industry == industry %}selected{% endif %}>{{ industry }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% elif entity_slug == "sponsorship-packages" %}
+      <div class="field">
+        <label for="listing-package-type">Type de forfait</label>
+        <select class="ff-input" id="listing-package-type" name="package_type">
+          <option value="">Tous les types</option>
+          {% for value, label in package_type_choices %}
+            <option value="{{ value }}" {% if selected_package_type == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% elif entity_slug == "partnerships" or entity_slug == "expenses" or entity_slug == "budgets" %}
+      <div class="field">
+        <label for="listing-event">Événement</label>
+        <select class="ff-input" id="listing-event" name="event">
+          <option value="">Tous les événements</option>
+          {% for event in events %}
+            <option value="{{ event.pk }}" {% if selected_event.pk == event.pk %}selected{% endif %}>{{ event.title }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% endif %}
+
+    {% if entity_slug == "partnerships" %}
+      <div class="field">
+        <label for="listing-sponsor">Sponsor</label>
+        <select class="ff-input" id="listing-sponsor" name="sponsor">
+          <option value="">Tous les sponsors</option>
+          {% for sponsor in sponsors %}
+            <option value="{{ sponsor.pk }}" {% if selected_sponsor == sponsor.pk|stringformat:"s" %}selected{% endif %}>{{ sponsor.company_name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="listing-package">Forfait</label>
+        <select class="ff-input" id="listing-package" name="package">
+          <option value="">Tous les forfaits</option>
+          {% for package in packages %}
+            <option value="{{ package.pk }}" {% if selected_package == package.pk|stringformat:"s" %}selected{% endif %}>{{ package.get_package_name_display }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="listing-status">Statut</label>
+        <select class="ff-input" id="listing-status" name="status">
+          <option value="">Tous les statuts</option>
+          {% for value, label in status_choices %}
+            <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% elif entity_slug == "expenses" %}
+      <div class="field">
+        <label for="listing-category">Catégorie</label>
+        <select class="ff-input" id="listing-category" name="category">
+          <option value="">Toutes les catégories</option>
+          {% for value, label in category_choices %}
+            <option value="{{ value }}" {% if selected_category == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% endif %}
+
+    {% if entity_slug == "partnerships" %}
+      <div class="field">
+        <label for="listing-start-date">Début à partir du</label>
+        <input class="ff-input" type="date" id="listing-start-date" name="start_date" value="{{ start_date }}">
+      </div>
+      <div class="field">
+        <label for="listing-end-date">Fin au plus tard le</label>
+        <input class="ff-input" type="date" id="listing-end-date" name="end_date" value="{{ end_date }}">
+      </div>
+    {% elif entity_slug == "expenses" %}
+      <div class="field">
+        <label for="listing-date-from">Date à partir du</label>
+        <input class="ff-input" type="date" id="listing-date-from" name="date_from" value="{{ date_from }}">
+      </div>
+      <div class="field">
+        <label for="listing-date-to">Date jusqu’au</label>
+        <input class="ff-input" type="date" id="listing-date-to" name="date_to" value="{{ date_to }}">
+      </div>
+    {% endif %}
+
+    <div class="field">
+      <label for="listing-sort">Trier par</label>
+      <select class="ff-input" id="listing-sort" name="sort">
+        {% for value, label in sort_choices %}
+          <option value="{{ value }}" {% if selected_sort == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="listing-order">Ordre</label>
+      <select class="ff-input" id="listing-order" name="order">
+        <option value="asc" {% if selected_order == "asc" %}selected{% endif %}>Croissant</option>
+        <option value="desc" {% if selected_order == "desc" %}selected{% endif %}>Décroissant</option>
+      </select>
+    </div>
+    <div class="search-panel__actions">
+      <button class="btn btn-secondary" type="submit">Appliquer</button>
+      {% if has_active_filters %}
+        <a class="text-link" href="{{ list_url }}">Réinitialiser</a>
+      {% endif %}
+    </div>
+  </div>
+</form>
+{% if invalid_dates or invalid_filters %}
+  <p class="form-error" role="alert">Un ou plusieurs filtres ne sont pas valides. Vérifiez les valeurs sélectionnées.</p>
+{% endif %}
+{% if page_obj %}
+  <p class="cm-count"><span class="data">{{ page_obj.paginator.count }}</span> résultat{{ page_obj.paginator.count|pluralize }} trouvé{{ page_obj.paginator.count|pluralize }}</p>
+{% endif %}

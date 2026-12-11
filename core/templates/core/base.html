@@ -13,6 +13,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&family=Poppins:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{% static 'core/css/fannflow.css' %}?v=8">
   <link rel="stylesheet" href="{% static 'core/css/ui.css' %}?v=15">
+  {% if request.resolver_match.namespace == "sponsors_finance" %}
+    <link rel="stylesheet" href="{% static 'sponsors_finance/css/sponsors.css' %}">
+  {% endif %}
   {% block extra_css %}{% endblock %}
 </head>
 <body class="{% if is_backoffice %}is-backoffice{% else %}is-frontoffice{% endif %}">
@@ -33,6 +36,9 @@
     {% include "core/components/messages.html" %}
     {% if request.resolver_match.namespace == "registration_access" %}
       {% include "registration_access/components/page_navigation.html" %}
+    {% endif %}
+    {% if request.resolver_match.namespace == "sponsors_finance" %}
+      {% include "sponsors_finance/components/navigation.html" %}
     {% endif %}
     {% block content %}{% endblock %}
   </main>

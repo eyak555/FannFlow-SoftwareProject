@@ -3,4 +3,11 @@ from core.routing import crud_patterns
 from . import views
 
 app_name = "sponsors_finance"
-urlpatterns = crud_patterns(views)
+urlpatterns = [
+    path(
+        "<slug:entity>/export/<str:export_format>/",
+        views.entity_export,
+        name="entity_export",
+    ),
+    *crud_patterns(views),
+]

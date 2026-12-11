@@ -2,13 +2,16 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import ProtectedError, Q
-from django.http import Http404, HttpResponseNotAllowed
+from django.http import Http404, HttpResponseBadRequest, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.dateparse import parse_date
+from django.views.decorators.http import require_GET
 
 from events_program.models import Event
 
 from .entities import MODULE
+from .exports import build_entity_export
 from .forms import (
     BudgetForm,
     ExpenseForm,
@@ -72,6 +75,39 @@ ACTION_LABELS = {
     "delete": "Suppression",
 }
 
+ENTITY_SORT_OPTIONS = {
+    "sponsors": {
+        "company_name": ("company_name", "Entreprise"),
+        "industry": ("industry", "Secteur"),
+    },
+    "sponsorship-packages": {
+        "package_name": ("package_name", "Forfait"),
+        "price": ("price", "Prix"),
+    },
+    "partnerships": {
+        "amount": ("amount", "Montant négocié"),
+        "start_date": ("start_date", "Date de début"),
+        "end_date": ("end_date", "Date de fin"),
+        "status": ("status", "Statut"),
+    },
+    "expenses": {
+        "amount": ("amount", "Montant"),
+        "date": ("date", "Date"),
+    },
+    "budgets": {
+        "planned_amount": ("planned_amount", "Budget prévisionnel"),
+        "created_at": ("created_at", "Date de création"),
+    },
+}
+
+ENTITY_DEFAULT_SORT = {
+    "sponsors": "company_name",
+    "sponsorship-packages": "price",
+    "partnerships": "start_date",
+    "expenses": "date",
+    "budgets": "created_at",
+}
+
 
 def module_home(request):
     can_manage = can_manage_finance(request.user)
@@ -123,6 +159,12 @@ def _selected_event(request):
     return get_object_or_404(Event, pk=int(raw_event))
 
 
+def _selected_related_object(model, raw_value):
+    if not raw_value or not raw_value.isdecimal():
+        return None
+    return model.objects.filter(pk=int(raw_value)).first()
+
+
 def _filter_list(request, entity, queryset):
     search = request.GET.get("q", "").strip()
     selected_event = _selected_event(request) if entity in {"partnerships", "budgets", "expenses"} else None
@@ -130,6 +172,36 @@ def _filter_list(request, entity, queryset):
     selected_status = request.GET.get("status", "")
     selected_industry = request.GET.get("industry", "")
     selected_package = request.GET.get("package", "")
+    selected_sponsor = request.GET.get("sponsor", "")
+    selected_package_type = request.GET.get("package_type", "")
+    date_filter_names = (
+        ("start_date", "end_date")
+        if entity == "partnerships"
+        else ("date_from", "date_to")
+        if entity == "expenses"
+        else ()
+    )
+    date_values = {
+        key: request.GET.get(key, "").strip()
+        for key in ("start_date", "end_date", "date_from", "date_to")
+    }
+    invalid_dates = []
+    parsed_date_values = {}
+    for key in date_filter_names:
+        raw_value = date_values[key]
+        parsed = parse_date(raw_value) if raw_value else None
+        if raw_value and parsed is None:
+            invalid_dates.append(key)
+        parsed_date_values[key] = parsed
+
+    if invalid_dates:
+        queryset = queryset.none()
+    invalid_filters = []
+
+    def reject_invalid_filter(name):
+        nonlocal queryset
+        invalid_filters.append(name)
+        queryset = queryset.none()
 
     if search:
         if entity == "sponsors":
@@ -147,35 +219,76 @@ def _filter_list(request, entity, queryset):
             queryset = queryset.filter(
                 Q(sponsor__company_name__icontains=search)
                 | Q(event__title__icontains=search)
-                | Q(package__package_name__icontains=search)
             )
         elif entity == "budgets":
             queryset = queryset.filter(event__title__icontains=search)
         else:
-            queryset = queryset.filter(
-                Q(event__title__icontains=search) | Q(description__icontains=search)
-            )
+            queryset = queryset.filter(description__icontains=search)
 
     if entity == "sponsors" and selected_industry:
-        queryset = queryset.filter(industry=selected_industry)
+        if Sponsor.objects.filter(industry=selected_industry).exists():
+            queryset = queryset.filter(industry=selected_industry)
+        else:
+            reject_invalid_filter("industry")
+    if entity == "sponsorship-packages" and selected_package_type:
+        if selected_package_type in SponsorshipPackage.PackageName.values:
+            queryset = queryset.filter(package_name=selected_package_type)
+        else:
+            reject_invalid_filter("package_type")
     if entity == "partnerships":
         if selected_event:
             queryset = queryset.filter(event=selected_event)
-        if selected_package.isdecimal():
-            queryset = queryset.filter(package_id=int(selected_package))
-        if selected_status in Partnership.Status.values:
-            queryset = queryset.filter(status=selected_status)
+        package = _selected_related_object(SponsorshipPackage, selected_package)
+        sponsor = _selected_related_object(Sponsor, selected_sponsor)
+        if package:
+            queryset = queryset.filter(package=package)
+        elif selected_package:
+            reject_invalid_filter("package")
+        if sponsor:
+            queryset = queryset.filter(sponsor=sponsor)
+        elif selected_sponsor:
+            reject_invalid_filter("sponsor")
+        if selected_status:
+            if selected_status in Partnership.Status.values:
+                queryset = queryset.filter(status=selected_status)
+            else:
+                reject_invalid_filter("status")
+        if parsed_date_values.get("start_date"):
+            queryset = queryset.filter(
+                start_date__gte=parsed_date_values["start_date"]
+            )
+        if parsed_date_values.get("end_date"):
+            queryset = queryset.filter(end_date__lte=parsed_date_values["end_date"])
     if entity == "budgets" and selected_event:
         queryset = queryset.filter(event=selected_event)
     if entity == "expenses":
         if selected_event:
             queryset = queryset.filter(event=selected_event)
-        if selected_category in Expense.Category.values:
-            queryset = queryset.filter(category=selected_category)
+        if selected_category:
+            if selected_category in Expense.Category.values:
+                queryset = queryset.filter(category=selected_category)
+            else:
+                reject_invalid_filter("category")
+        if parsed_date_values.get("date_from"):
+            queryset = queryset.filter(date__gte=parsed_date_values["date_from"])
+        if parsed_date_values.get("date_to"):
+            queryset = queryset.filter(date__lte=parsed_date_values["date_to"])
+
+    selected_sort = request.GET.get("sort", "")
+    if selected_sort not in ENTITY_SORT_OPTIONS[entity]:
+        selected_sort = ENTITY_DEFAULT_SORT[entity]
+    selected_order = request.GET.get("order", "")
+    if selected_order not in {"asc", "desc"}:
+        selected_order = "asc"
+    sort_field = ENTITY_SORT_OPTIONS[entity][selected_sort][0]
+    if selected_order == "desc":
+        sort_field = f"-{sort_field}"
+    queryset = queryset.order_by(sort_field, "pk")
 
     return queryset, {
         "search": search,
         "events": Event.objects.order_by("title"),
+        "sponsors": Sponsor.objects.order_by("company_name"),
         "packages": SponsorshipPackage.objects.order_by("price"),
         "industry_choices": Sponsor.objects.order_by()
         .values_list("industry", flat=True)
@@ -187,6 +300,23 @@ def _filter_list(request, entity, queryset):
         "selected_status": selected_status,
         "selected_industry": selected_industry,
         "selected_package": selected_package,
+        "selected_sponsor": selected_sponsor,
+        "selected_package_type": selected_package_type,
+        "selected_sort": selected_sort,
+        "selected_order": selected_order,
+        "sort_choices": tuple(ENTITY_SORT_OPTIONS[entity].items()),
+        "start_date": date_values["start_date"],
+        "end_date": date_values["end_date"],
+        "date_from": date_values["date_from"],
+        "date_to": date_values["date_to"],
+        "invalid_dates": invalid_dates,
+        "invalid_filters": invalid_filters,
+        "package_type_choices": SponsorshipPackage.PackageName.choices,
+        "has_active_filters": any(
+            value
+            for key, value in request.GET.items()
+            if key not in {"page", "per_page", "export"}
+        ),
     }
 
 
@@ -202,7 +332,19 @@ def _object_label(entity, obj):
     return f"{obj.get_category_display()} — {obj.event}"
 
 
-def crud_placeholder(request, entity, action, pk=None):
+@require_GET
+def entity_export(request, entity, export_format):
+    if entity not in ENTITY_CONFIG or export_format not in {"csv", "pdf"}:
+        raise Http404("Cet export n’existe pas.")
+    return crud_placeholder(
+        request,
+        entity,
+        "list",
+        export_format=export_format,
+    )
+
+
+def crud_placeholder(request, entity, action, pk=None, export_format=None):
     config = ENTITY_CONFIG.get(entity)
     if config is None or action not in ACTION_LABELS:
         raise Http404("Cette page n’existe pas dans le module.")
@@ -227,13 +369,27 @@ def crud_placeholder(request, entity, action, pk=None):
 
     if action == "list":
         queryset, filters = _filter_list(request, entity, _queryset_for(entity))
-        ordering = config["model"]._meta.ordering or ("pk",)
-        queryset = queryset.order_by(*ordering)
+        requested_export = export_format or request.GET.get("export")
+        if requested_export in {"csv", "pdf"}:
+            if filters["invalid_dates"] or filters["invalid_filters"]:
+                return HttpResponseBadRequest(
+                    "Un ou plusieurs paramètres de filtre ne sont pas valides."
+                )
+            response = build_entity_export(
+                entity,
+                queryset.prefetch_related(None),
+                export_format=requested_export,
+            )
+            return response
         page_obj = Paginator(queryset, 20).get_page(request.GET.get("page"))
+        export_params = request.GET.copy()
+        for key in ("page", "per_page", "export"):
+            export_params.pop(key, None)
         base_context.update(
             filters,
             items=page_obj.object_list,
             page_obj=page_obj,
+            export_query=export_params.urlencode(),
             page_title=config["plural"],
             page_intro=f"Consultez et gérez les {config['plural'].lower()}.",
         )

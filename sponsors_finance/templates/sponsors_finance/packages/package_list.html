@@ -1,6 +1,8 @@
 {% extends "core/layouts/list.html" %}
 
 {% block page_actions %}
+  <a class="btn btn-secondary" href="{% url 'sponsors_finance:entity_export' entity_slug 'csv' %}{% if export_query %}?{{ export_query }}{% endif %}">Exporter CSV</a>
+  <a class="btn btn-secondary" href="{% url 'sponsors_finance:entity_export' entity_slug 'pdf' %}{% if export_query %}?{{ export_query }}{% endif %}">Exporter PDF</a>
   {% if can_manage_finance %}
     <a class="btn btn-primary" href="{% url 'sponsors_finance:entity_create' entity_slug %}">
       <i data-lucide="plus" aria-hidden="true"></i> Ajouter un forfait
@@ -9,6 +11,7 @@
 {% endblock %}
 
 {% block filters %}
+  {% include "sponsors_finance/partials/_listing_controls.html" %}
   <p class="lede">Les forfaits sont partagés entre tous les événements. Le prix négocié est enregistré dans chaque partenariat.</p>
 {% endblock %}
 
@@ -28,6 +31,6 @@
       {% include "sponsors_finance/partials/_row_actions.html" %}
     </tr>
   {% empty %}
-    <tr><td class="empty-cell" colspan="5"><p>Aucun forfait n’a encore été configuré.</p>{% if can_manage_finance %}<a class="btn btn-primary" href="{% url 'sponsors_finance:entity_create' entity_slug %}">Ajouter un forfait</a>{% endif %}</td></tr>
+    <tr><td class="empty-cell" colspan="5"><p>{% if has_active_filters %}Aucun forfait ne correspond à ces critères.{% else %}Aucun forfait n’a encore été configuré.{% endif %}</p>{% if can_manage_finance %}<a class="btn btn-primary" href="{% url 'sponsors_finance:entity_create' entity_slug %}">Ajouter un forfait</a>{% endif %}</td></tr>
   {% endfor %}
 {% endblock %}
