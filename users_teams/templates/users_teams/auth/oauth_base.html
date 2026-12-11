@@ -1,0 +1,18 @@
+{% extends "core/base.html" %}
+{% load static %}
+{# Gabarit commun des écrans de connexion Google / GitHub (django-allauth). #}
+
+{% block title %}{% block oauth_title %}Connexion{% endblock %} — FannFlow{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}?v=4">{% endblock %}
+
+{% block content %}
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">Users & Organization Teams</p>
+      <h1>{% block oauth_heading %}{% endblock %}</h1>
+    </div>
+  </header>
+  <div class="ff-form">
+    {% block oauth_body %}{% endblock %}
+  </div>
+{% endblock %}

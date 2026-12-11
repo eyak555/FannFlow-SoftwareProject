@@ -1,0 +1,58 @@
+{% comment %}
+Menu « Exporter » : CSV, Excel et PDF avec les filtres courants.
+Paramètres : export_url (nom d'URL avec <fmt>), export_query (filtres encodés), pdf_label (optionnel).
+{% endcomment %}
+<details class="export-menu{% if align == 'start' %} export-menu--start{% endif %}" data-export-menu>
+  <summary class="btn btn-ghost export-menu__toggle" aria-haspopup="menu">
+    <i data-lucide="download" aria-hidden="true"></i> Exporter
+    <i data-lucide="chevron-down" class="export-menu__caret" aria-hidden="true"></i>
+  </summary>
+  <div class="export-menu__panel" role="menu" aria-label="Formats d’export">
+    <div class="export-menu__head">
+      <span class="export-menu__head-ico"><i data-lucide="folder-down" aria-hidden="true"></i></span>
+      <div>
+        <strong>Exporter les données</strong>
+        <small>{% if export_query %}Avec les filtres appliqués{% else %}Toute la liste{% endif %}{% if page_obj %} · {{ page_obj.paginator.count }} ligne{{ page_obj.paginator.count|pluralize }}{% endif %}</small>
+      </div>
+    </div>
+    <a class="export-menu__item" role="menuitem" href="{% url export_url 'csv' %}{% if export_query %}?{{ export_query }}{% endif %}" download>
+      <span class="export-menu__badge export-menu__badge--csv">CSV</span>
+      <span class="export-menu__text"><strong>Fichier CSV</strong><small>Données brutes pour tableur</small></span>
+      <i data-lucide="arrow-down-to-line" class="export-menu__go" aria-hidden="true"></i>
+    </a>
+    <a class="export-menu__item" role="menuitem" href="{% url export_url 'xlsx' %}{% if export_query %}?{{ export_query }}{% endif %}" download>
+      <span class="export-menu__badge export-menu__badge--xlsx">XLS</span>
+      <span class="export-menu__text"><strong>Classeur Excel</strong><small>Mis en forme, avec filtres</small></span>
+      <i data-lucide="arrow-down-to-line" class="export-menu__go" aria-hidden="true"></i>
+    </a>
+    <a class="export-menu__item" role="menuitem" href="{% url export_url 'pdf' %}{% if export_query %}?{{ export_query }}{% endif %}" download>
+      <span class="export-menu__badge export-menu__badge--pdf">PDF</span>
+      <span class="export-menu__text"><strong>{{ pdf_label|default:"Rapport PDF" }}</strong><small>Synthèse et tableau détaillé</small></span>
+      <i data-lucide="arrow-down-to-line" class="export-menu__go" aria-hidden="true"></i>
+    </a>
+  </div>
+</details>
+<script>
+  (function () {
+    if (window.__exportMenuReady) return;
+    window.__exportMenuReady = true;
+    function closeAll(except) {
+      document.querySelectorAll("[data-export-menu][open]").forEach(function (menu) {
+        if (menu !== except) menu.removeAttribute("open");
+      });
+    }
+    document.addEventListener("click", function (event) {
+      var menu = event.target.closest("[data-export-menu]");
+      closeAll(menu);
+      var item = event.target.closest(".export-menu__item");
+      if (item) {
+        // Petit retour visuel pendant la génération du fichier, puis fermeture.
+        item.classList.add("is-loading");
+        setTimeout(function () { item.classList.remove("is-loading"); menu.removeAttribute("open"); }, 1200);
+      }
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") closeAll(null);
+    });
+  })();
+</script>

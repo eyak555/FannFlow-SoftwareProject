@@ -1,0 +1,15 @@
+{% extends "users_teams/auth/oauth_base.html" %}
+{# Affiché seulement si l'adresse du fournisseur est ouverte directement (GET) : la connexion exige un POST. #}
+
+{% block oauth_heading %}{% if process == "connect" %}Lier votre compte {{ provider.name }}{% else %}Continuer avec {{ provider.name }}{% endif %}{% endblock %}
+
+{% block oauth_body %}
+  <p>Vous allez être redirigé vers {{ provider.name }} pour confirmer votre identité.</p>
+  <form method="post">
+    {% csrf_token %}
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">Continuer vers {{ provider.name }}</button>
+      <a class="btn btn-secondary" href="{% url 'users_teams:login' %}">Annuler</a>
+    </div>
+  </form>
+{% endblock %}

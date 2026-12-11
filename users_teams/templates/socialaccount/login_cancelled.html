@@ -1,0 +1,12 @@
+{% extends "users_teams/auth/oauth_base.html" %}
+
+{% block oauth_title %}Connexion annulée{% endblock %}
+{% block oauth_heading %}Connexion annulée{% endblock %}
+
+{% block oauth_body %}
+  <p>Vous avez annulé la connexion avec votre compte externe. Aucun compte n’a été créé.</p>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{% url 'users_teams:login' %}">Retour à la connexion</a>
+    <a class="btn btn-secondary" href="{% url 'core:home' %}">Retour au site</a>
+  </div>
+{% endblock %}

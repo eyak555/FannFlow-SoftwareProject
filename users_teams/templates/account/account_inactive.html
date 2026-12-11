@@ -1,0 +1,11 @@
+{% extends "users_teams/auth/oauth_base.html" %}
+
+{% block oauth_title %}Compte inactif{% endblock %}
+{% block oauth_heading %}Compte inactif{% endblock %}
+
+{% block oauth_body %}
+  <p>Ce compte est inactif. Contactez un administrateur FannFlow pour le réactiver.</p>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{% url 'core:home' %}">Retour au site</a>
+  </div>
+{% endblock %}
