@@ -23,6 +23,7 @@ from .forms import (
     RegisterForm, UserCreateForm, UserUpdateForm,
 )
 from .models import AccountActivity, EventOrganizer, User
+from .oauth import LocalhostForOAuthMixin, oauth_providers
 from .permissions import AdministratorRequiredMixin, ManagementAccessRequiredMixin
 
 USER_ENTITY = next(entity for entity in MODULE["entities"] if entity["slug"] == "users")
@@ -40,7 +41,7 @@ def get_home_url_for(user):
 # --- Authentification ----------------------------------------------------
 
 
-class LoginView(auth_views.LoginView):
+class LoginView(LocalhostForOAuthMixin, auth_views.LoginView):
     template_name = "users_teams/auth/login.html"
     authentication_form = LoginForm
     redirect_authenticated_user = True
@@ -48,6 +49,11 @@ class LoginView(auth_views.LoginView):
 
     def get_default_redirect_url(self):
         return get_home_url_for(self.request.user)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["oauth_providers"] = oauth_providers(self.request)
+        return context
 
     def form_valid(self, form):
         response = super().form_valid(form)
@@ -66,7 +72,7 @@ class LogoutView(auth_views.LogoutView):
         return response
 
 
-class RegisterView(CreateView):
+class RegisterView(LocalhostForOAuthMixin, CreateView):
     """Inscription publique réservée aux participants."""
 
     model = User
@@ -82,6 +88,11 @@ class RegisterView(CreateView):
         if request.user.is_authenticated:
             return redirect(get_home_url_for(request.user))
         return super().dispatch(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["oauth_providers"] = oauth_providers(self.request)
+        return context
 
     def form_valid(self, form):
         user = form.save()

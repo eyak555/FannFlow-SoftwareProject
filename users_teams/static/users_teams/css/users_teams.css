@@ -77,3 +77,16 @@
 .suggest__open { display: grid; flex: 0 0 28px; width: 28px; height: 28px; place-items: center; border-radius: 8px; color: #0f766e; font-weight: 700; text-decoration: none; }
 .suggest__open:hover { background: #ccfbf1; }
 .suggest__empty { padding: 10px; color: #64748b; font-size: .85rem; }
+
+/* Connexion Google / GitHub */
+.oauth { margin-top: 20px; }
+.oauth__divider { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: #66757C; font-size: .8125rem; }
+.oauth__divider::before, .oauth__divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.oauth__buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.oauth__buttons form { margin: 0; }
+.oauth__button { width: 100%; gap: 10px; color: var(--gray-dark); border-color: var(--border); }
+.oauth__button:not(:disabled):hover { border-color: var(--blue-secondary); background: #F4F8F9; }
+.oauth__logo { width: 18px; height: 18px; flex: 0 0 auto; }
+.oauth .hint { margin: 10px 0 0; }
+.oauth-card { margin-top: 16px; }
+.oauth-card .oauth { margin-top: 0; }

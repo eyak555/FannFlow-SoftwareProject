@@ -1,9 +1,17 @@
 {% extends "core/layouts/form.html" %}
 {% load static %}
 
-{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}?v=3">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'users_teams/css/users_teams.css' %}?v=4">{% endblock %}
 
 {% block form_actions %}
   <button type="submit" class="btn btn-primary">Créer mon compte</button>
   <a class="btn btn-secondary" href="{% url 'users_teams:login' %}">J’ai déjà un compte</a>
+{% endblock %}
+
+{% block content %}
+  {{ block.super }}
+  {# Formulaire séparé : un formulaire HTML ne peut pas en contenir un autre. #}
+  <div class="ff-form oauth-card">
+    {% include "users_teams/components/oauth_buttons.html" with verb="S’inscrire" %}
+  </div>
 {% endblock %}

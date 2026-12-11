@@ -10,10 +10,29 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_env_file(path):
+    """Charge un fichier .env (CLE=valeur) sans écraser les variables déjà définies.
+
+    Les secrets OAuth ne sont jamais écrits dans le code : voir .env.example.
+    """
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_env_file(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
@@ -46,6 +65,13 @@ INSTALLED_APPS = [
     'resources_operations.apps.ResourcesOperationsConfig',
     'sponsors_finance.apps.SponsorsFinanceConfig',
     'communication_media.apps.CommunicationMediaConfig',
+    # Connexion OAuth (Google / GitHub) du Module 1. Placées après users_teams
+    # pour que ses gabarits remplacent ceux d'allauth.
+    'allauth',
+    'allauth.account',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.google',
+    'allauth.socialaccount.providers.github',
 ]
 
 MIDDLEWARE = [
@@ -58,6 +84,7 @@ MIDDLEWARE = [
     # Back-office réservé à l'équipe (admin, directeur, organisateur).
     'core.access.BackOfficeAccessMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
 ]
 
 ROOT_URLCONF = 'fannflow.urls'
@@ -139,6 +166,53 @@ MEDIA_ROOT = BASE_DIR / 'media'
 AUTH_USER_MODEL = 'users_teams.User'
 LOGIN_URL = 'users_teams:login'
 LOGOUT_REDIRECT_URL = 'core:home'
+
+AUTHENTICATION_BACKENDS = [
+    'django.contrib.auth.backends.ModelBackend',
+    'allauth.account.auth_backends.AuthenticationBackend',
+]
+
+# django-allauth : utilisé uniquement pour la connexion Google / GitHub.
+# La connexion par email et l'inscription restent celles de users_teams.
+ACCOUNT_ADAPTER = 'users_teams.oauth.AccountAdapter'
+ACCOUNT_USER_MODEL_USERNAME_FIELD = None
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*']
+ACCOUNT_EMAIL_VERIFICATION = 'none'  # pas d'envoi d'email dans ce sprint
+ACCOUNT_UNIQUE_EMAIL = True
+
+SOCIALACCOUNT_ADAPTER = 'users_teams.oauth.SocialAccountAdapter'
+SOCIALACCOUNT_AUTO_SIGNUP = True
+SOCIALACCOUNT_EMAIL_REQUIRED = True
+SOCIALACCOUNT_QUERY_EMAIL = True
+# Email vérifié par Google / GitHub = même personne : connexion au compte
+# FannFlow existant, et liaison automatique du compte Google / GitHub.
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
+SOCIALACCOUNT_LOGIN_ON_GET = False  # le bouton envoie un POST protégé par CSRF
+SOCIALACCOUNT_STORE_TOKENS = False
+
+
+def _oauth_apps(prefix):
+    client_id = os.environ.get(f'{prefix}_CLIENT_ID', '').strip()
+    secret = os.environ.get(f'{prefix}_CLIENT_SECRET', '').strip()
+    if client_id and secret:
+        return [{'client_id': client_id, 'secret': secret, 'key': ''}]
+    return []  # fournisseur non configuré : bouton désactivé
+
+
+SOCIALACCOUNT_PROVIDERS = {
+    'google': {
+        'APPS': _oauth_apps('GOOGLE'),
+        'SCOPE': ['profile', 'email'],
+        'AUTH_PARAMS': {'access_type': 'online', 'prompt': 'select_account'},
+        'OAUTH_PKCE_ENABLED': True,
+    },
+    'github': {
+        'APPS': _oauth_apps('GITHUB'),
+        'SCOPE': ['read:user', 'user:email'],
+    },
+}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

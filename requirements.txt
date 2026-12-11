@@ -3,3 +3,4 @@ qrcode==8.2
 Pillow>=11.0
 reportlab>=4.2
 openpyxl>=3.1
+django-allauth[socialaccount]==65.13.1

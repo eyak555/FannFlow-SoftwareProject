@@ -1,0 +1,11 @@
+{% extends "users_teams/auth/oauth_base.html" %}
+
+{% block oauth_title %}Échec de la connexion{% endblock %}
+{% block oauth_heading %}Échec de la connexion{% endblock %}
+
+{% block oauth_body %}
+  <p>La connexion avec Google ou GitHub n’a pas abouti. Réessayez, ou connectez-vous avec votre email et votre mot de passe.</p>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{% url 'users_teams:login' %}">Retour à la connexion</a>
+  </div>
+{% endblock %}
