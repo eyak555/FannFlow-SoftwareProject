@@ -18,6 +18,8 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("", include("core.urls")),
     path("users/", include("users_teams.urls")),
+    # Connexion Google / GitHub (django-allauth), voir users_teams/oauth_urls.py
+    path("comptes/", include("users_teams.oauth_urls")),
     path("events/", include("events_program.urls")),
     path("registration/", include("registration_access.urls")),
     path("resources/", include("resources_operations.urls")),

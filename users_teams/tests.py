@@ -657,3 +657,143 @@ class EventOrganizerAssignmentTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 302)
         self.client.force_login(make_user("p@test.tn"))
         self.assertEqual(self.client.get(url).status_code, 403)
+
+
+class Sprint2ExportTests(TestCase):
+    """Sprint 2 : filtrage avancé, pagination réglable, exports CSV / Excel / PDF."""
+
+    def setUp(self):
+        from decimal import Decimal
+
+        now = timezone.now()
+        self.admin = make_user("admin@test.tn", role=User.Role.ADMIN, first_name="Ada", last_name="Admin")
+        self.director = make_user("dir@test.tn", business_role=User.BusinessRole.DIRECTOR, first_name="Karim", last_name="Directeur")
+        self.orga1 = make_user("o1@test.tn", business_role=User.BusinessRole.ORGANIZER, first_name="Sana", last_name="Alpha", phone="+216 20 111 222")
+        self.orga2 = make_user("o2@test.tn", business_role=User.BusinessRole.ORGANIZER, first_name="Omar", last_name="Beta")
+        self.evil = make_user("evil@test.tn", first_name="=HYPERLINK", last_name="Injection")
+        self.event = Event.objects.create(
+            title="Festival Jazz", description="Desc", event_type=Event.EventType.FESTIVAL,
+            category=Event.Category.MUSIC, start_date=now + timedelta(days=5), end_date=now + timedelta(days=6),
+            registration_deadline=now + timedelta(days=4), capacity=100, ticket_price=Decimal("10.00"),
+            location="Tunis", status=Event.Status.PUBLISHED,
+        )
+        EventOrganizer.objects.create(user=self.orga1, event=self.event, assigned_by=self.admin,
+                                      task="Accueil", task_status=EventOrganizer.TaskStatus.DONE)
+
+    def export(self, name, fmt, **params):
+        return self.client.get(reverse(f"users_teams:{name}", args=[fmt]), params)
+
+    # --- Accès ---
+    def test_user_exports_are_admin_only(self):
+        self.assertEqual(self.export("user_export", "csv").status_code, 302)
+        self.client.force_login(self.director)
+        self.assertEqual(self.export("user_export", "csv").status_code, 403)
+        self.assertEqual(self.client.get(reverse("users_teams:user_report", args=[self.orga1.pk])).status_code, 403)
+
+    def test_unknown_format_is_404(self):
+        self.client.force_login(self.admin)
+        self.assertEqual(self.export("user_export", "docx").status_code, 404)
+        self.assertEqual(self.export("assignment_export", "docx").status_code, 404)
+
+    # --- Utilisateurs ---
+    def test_csv_export_honours_filters_and_neutralises_formulas(self):
+        self.client.force_login(self.admin)
+        response = self.export("user_export", "csv", business_role=User.BusinessRole.ORGANIZER)
+        self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+        self.assertIn('attachment; filename="utilisateurs-', response["Content-Disposition"])
+        text = response.content.decode("utf-8-sig")
+        self.assertIn("Alpha;Sana;o1@test.tn", text)
+        self.assertIn("Beta", text)
+        self.assertNotIn("Directeur", text)
+        self.assertEqual(len(text.strip().splitlines()), 3)  # en-tête + 2 organisateurs
+        all_rows = self.export("user_export", "csv", q="Injection").content.decode("utf-8-sig")
+        self.assertIn("'=HYPERLINK", all_rows)
+
+    def test_excel_export(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        self.client.force_login(self.admin)
+        response = self.export("user_export", "xlsx", q="Alpha")
+        sheet = load_workbook(BytesIO(response.content)).active
+        self.assertEqual(sheet["A4"].value, "Nom")
+        self.assertEqual(sheet["A5"].value, "Alpha")
+        self.assertEqual(sheet["D5"].value, "+216 20 111 222")
+        self.assertEqual(sheet["J5"].value, 1)  # une affectation
+        self.assertIsNone(sheet["A6"].value)
+
+    def test_pdf_report_and_user_sheet(self):
+        self.client.force_login(self.admin)
+        response = self.export("user_export", "pdf", status=User.Status.ACTIVE)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        sheet = self.client.get(reverse("users_teams:user_report", args=[self.orga1.pk]))
+        self.assertTrue(sheet.content.startswith(b"%PDF"))
+        self.assertIn(f"fiche-utilisateur-{self.orga1.pk}", sheet["Content-Disposition"])
+
+    def test_search_on_phone_and_several_words(self):
+        self.client.force_login(self.admin)
+        url = reverse("users_teams:user_list")
+        self.assertEqual(list(self.client.get(url, {"q": "111 222"}).context["users"]), [self.orga1])
+        self.assertEqual(list(self.client.get(url, {"q": "sana alpha"}).context["users"]), [self.orga1])
+
+    def test_assignment_filter_on_users(self):
+        self.client.force_login(self.admin)
+        url = reverse("users_teams:user_list")
+        self.assertEqual(list(self.client.get(url, {"affectation": "with"}).context["users"]), [self.orga1])
+        self.assertEqual(list(self.client.get(url, {"affectation": "without"}).context["users"]), [self.orga2])
+
+    def test_page_size_selector(self):
+        self.client.force_login(self.admin)
+        url = reverse("users_teams:user_list")
+        for i in range(12):
+            make_user(f"extra{i}@test.tn", first_name="Extra", last_name=f"Compte{i:02d}")
+        self.assertEqual(len(self.client.get(url).context["users"]), 10)
+        response = self.client.get(url, {"per_page": 25})
+        self.assertEqual(len(response.context["users"]), 17)
+        self.assertEqual(response.context["selected_page_size"], 25)
+        self.assertEqual(self.client.get(url, {"per_page": 7}).context["selected_page_size"], 10)
+        self.assertContains(response, 'name="per_page"')
+
+    # --- Affectations ---
+    def test_assignment_advanced_filters(self):
+        self.client.force_login(self.admin)
+        url = reverse("users_teams:assignment_list")
+        today = timezone.localdate().isoformat()
+        self.assertEqual(self.client.get(url, {"organizer": self.orga1.pk}).context["paginator"].count, 1)
+        self.assertEqual(self.client.get(url, {"organizer": self.orga2.pk}).context["paginator"].count, 0)
+        self.assertEqual(self.client.get(url, {"task_status": "terminee"}).context["paginator"].count, 1)
+        self.assertEqual(self.client.get(url, {"task_status": "a_faire"}).context["paginator"].count, 0)
+        self.assertEqual(self.client.get(url, {"assigned_from": today}).context["paginator"].count, 1)
+        self.assertEqual(self.client.get(url, {"event_to": today}).context["paginator"].count, 0)
+
+    def test_event_organizers_report(self):
+        self.client.force_login(self.director)
+        response = self.export("assignment_export", "pdf", event=self.event.pk)
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        self.assertIn(f"organisateurs-evenement-{self.event.pk}", response["Content-Disposition"])
+        csv_text = self.export("assignment_export", "csv").content.decode("utf-8-sig")
+        self.assertIn("Sana Alpha;o1@test.tn;Festival Jazz", csv_text)
+
+    def test_organizer_exports_only_own_assignments(self):
+        EventOrganizer.objects.create(user=self.orga2, event=self.event, assigned_by=self.admin)
+        self.client.force_login(self.orga2)
+        csv_text = self.export("assignment_export", "csv").content.decode("utf-8-sig")
+        self.assertIn("o2@test.tn", csv_text)
+        self.assertNotIn("o1@test.tn", csv_text)
+
+    # --- Autocomplétion ---
+    def test_suggestions_prefix_first_and_admin_only(self):
+        url = reverse("users_teams:user_suggest")
+        self.client.force_login(self.director)
+        self.assertEqual(self.client.get(url, {"q": "a"}).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(url, {"q": ""}).json(), {"results": []})
+        names = [r["name"] for r in self.client.get(url, {"q": "a"}).json()["results"]]
+        # Nom, prénom ou email commençant par « a » d'abord ; « Beta Omar » le contient seulement.
+        self.assertEqual(names[:2], ["Admin Ada", "Alpha Sana"])
+        self.assertIn("Beta Omar", names[2:])
+        result = self.client.get(url, {"q": "111"}).json()["results"]
+        self.assertEqual([r["email"] for r in result], ["o1@test.tn"])
+        self.assertEqual(result[0]["url"], reverse("users_teams:user_detail", args=[self.orga1.pk]))

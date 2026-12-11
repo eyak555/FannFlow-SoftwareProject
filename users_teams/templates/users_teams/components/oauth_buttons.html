@@ -1,0 +1,25 @@
+{# Boutons Google / GitHub. Paramètres : oauth_providers, next (optionnel), verb. #}
+<div class="oauth">
+  <p class="oauth__divider"><span>ou</span></p>
+  <div class="oauth__buttons">
+    {% for provider in oauth_providers %}
+      {% if provider.configured %}
+        <form method="post" action="{{ provider.url }}">
+          {% csrf_token %}
+          {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+          <button class="btn btn-secondary oauth__button" type="submit">
+            {% include "users_teams/components/oauth_logo.html" with provider_id=provider.id %}
+            {{ verb|default:"Continuer" }} avec {{ provider.name }}
+          </button>
+        </form>
+      {% else %}
+        <button class="btn btn-secondary oauth__button" type="button" disabled
+                title="Connexion {{ provider.name }} non configurée sur ce serveur (voir .env.example)">
+          {% include "users_teams/components/oauth_logo.html" with provider_id=provider.id %}
+          {{ verb|default:"Continuer" }} avec {{ provider.name }}
+        </button>
+      {% endif %}
+    {% endfor %}
+  </div>
+  <p class="hint">Un nouveau compte créé avec Google ou GitHub est un compte participant.</p>
+</div>

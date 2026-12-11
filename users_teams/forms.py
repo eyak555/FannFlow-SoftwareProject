@@ -214,7 +214,20 @@ class ProfileForm(PersonFieldsMixin, FannFlowModelForm):
 
 
 class PasswordSettingsForm(FannFlowFormMixin, PasswordChangeForm):
-    """Paramètres : changement de mot de passe (validateurs Django)."""
+    """Paramètres : changement de mot de passe (validateurs Django).
+
+    Un compte créé avec Google / GitHub n'a pas de mot de passe local : le champ
+    « ancien mot de passe » disparaît et le formulaire en définit un.
+    """
+
+    def __init__(self, user, *args, **kwargs):
+        super().__init__(user, *args, **kwargs)
+        if not user.has_usable_password():
+            del self.fields["old_password"]
+            self.fields["new_password1"].help_text = (
+                "Votre compte utilise Google ou GitHub. Définissez un mot de passe pour pouvoir "
+                "aussi vous connecter par email, ou pour supprimer votre compte."
+            )
 
 
 # --- Affectation des organisateurs aux événements --------------------------------
