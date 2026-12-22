@@ -1,7 +1,10 @@
+import json
+from datetime import datetime, time, timedelta
 from urllib.parse import urlencode
 
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from events_program.models import Event
 from registration_access.models import Registration, Ticket
@@ -39,12 +42,101 @@ class CorePagesTests(TestCase):
         response = self.client.get(reverse("core:events"))
         self.assertEqual(response.status_code, 200)
 
+    def test_public_pages_include_the_visitor_assistant(self):
+        for name in ("core:home", "core:events"):
+            with self.subTest(name=name):
+                response = self.client.get(reverse(name))
+                self.assertContains(response, "Assistant vocal")
+                self.assertContains(response, 'data-assistant-mic')
+
     def test_module_placeholder_page(self):
         self.client.force_login(make_user("orga@test.tn", business_role=User.BusinessRole.ORGANIZER))
         response = self.client.get(reverse("events_program:home"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Événement")
         self.assertContains(response, "bo-sidebar")
+
+
+class VisitorAssistantTests(TestCase):
+    def setUp(self):
+        today = timezone.localdate()
+        first_of_month = today.replace(day=1)
+        self.month_start = timezone.make_aware(
+            datetime.combine(first_of_month, time(hour=12)),
+        )
+        next_month = (first_of_month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        self.next_month_start = timezone.make_aware(
+            datetime.combine(next_month, time(hour=12)),
+        )
+        self.event = self.make_event(
+            "Concert publié ce mois",
+            self.month_start,
+            Event.Category.MUSIC,
+        )
+        self.make_event(
+            "Conférence publiée le mois prochain",
+            self.next_month_start,
+            Event.Category.CONFERENCE,
+        )
+        self.make_event(
+            "Atelier brouillon ce mois",
+            self.month_start + timedelta(hours=1),
+            Event.Category.WORKSHOP,
+            Event.Status.DRAFT,
+        )
+
+    def make_event(self, title, start, category, status=Event.Status.PUBLISHED):
+        return Event.objects.create(
+            title=title,
+            description="Événement public de test.",
+            event_type=Event.EventType.CONCERT,
+            category=category,
+            start_date=start,
+            end_date=start + timedelta(hours=2),
+            registration_deadline=start - timedelta(days=1),
+            capacity=100,
+            location="Tunis",
+            status=status,
+        )
+
+    def ask(self, message, language):
+        return self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({"message": message, "language": language}),
+            content_type="application/json",
+        )
+
+    def test_month_question_returns_only_published_events_and_a_filtered_catalogue_link(self):
+        response = self.ask("Quels événements sont publiés ce mois-ci ?", "fr")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["events"][0]["title"], self.event.title)
+        self.assertEqual(payload["filter_url"], "/evenements/?date=mois")
+
+    def test_english_category_question_filters_results_and_tunisian_derja_is_answered(self):
+        english = self.ask("Show music events this month", "en").json()
+        derja = self.ask("شنية التظاهرات هذا الشهر؟", "tn").json()
+
+        self.assertEqual(english["total"], 1)
+        self.assertIn("I found", english["answer"])
+        self.assertIn("categorie=music_festival", english["filter_url"])
+        self.assertIn("لقيت", derja["answer"])
+        self.assertEqual(derja["events"][0]["title"], self.event.title)
+
+    def test_visitor_assistant_validates_payload_without_requiring_login(self):
+        invalid_language = self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({"message": "hello", "language": []}),
+            content_type="application/json",
+        )
+
+        self.assertEqual(invalid_language.status_code, 400)
+        self.assertEqual(
+            self.client.get(reverse("core:visitor_assistant")).status_code,
+            405,
+        )
 
 
 class BackOfficeAccessTests(TestCase):

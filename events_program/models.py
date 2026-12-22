@@ -371,3 +371,23 @@ class ActivitySpeaker(models.Model):
 
     def __str__(self):
         return f"{self.speaker} — {self.activity}"
+
+
+class MeetupTrainingEvent(models.Model):
+    """Aggregate historical event statistics used to train attendance models."""
+
+    source_event_id = models.CharField("identifiant source", max_length=100, unique=True)
+    name = models.CharField("nom", max_length=200)
+    event_date = models.DateField("date")
+    is_remote = models.BooleanField("à distance")
+    attendance = models.PositiveIntegerField("présences")
+    rsvps = models.PositiveIntegerField("inscriptions RSVP")
+    waitlist = models.PositiveIntegerField("liste d’attente", default=0)
+
+    class Meta:
+        ordering = ["event_date", "source_event_id"]
+        verbose_name = "statistique historique d’événement"
+        verbose_name_plural = "statistiques historiques d’événements"
+
+    def __str__(self):
+        return f"{self.name} — {self.event_date}"

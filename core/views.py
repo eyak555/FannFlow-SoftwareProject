@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
@@ -5,13 +6,20 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from core.access import can_access_namespace
 from core.calendar import build_month, parse_month
 from core.services import event_card_payload, platform_snapshot, upcoming_events
+from core.visitor_assistant import (
+    LANGUAGES as VISITOR_ASSISTANT_LANGUAGES,
+    MAX_QUESTION_LENGTH,
+    answer_event_question,
+)
 from events_program.models import Event
 
 
@@ -53,6 +61,38 @@ DATE_PERIODS = [
     ("semaine", "Cette semaine"),
     ("mois", "Ce mois-ci"),
 ]
+
+
+@require_POST
+def visitor_assistant(request):
+    if request.content_type != "application/json":
+        return JsonResponse(
+            {"error": "La requête doit être envoyée au format JSON."},
+            status=415,
+        )
+    try:
+        payload = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({"error": "La requête JSON est invalide."}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({"error": "La requête JSON est invalide."}, status=400)
+
+    question = payload.get("message")
+    language = payload.get("language", "auto")
+    if not isinstance(question, str) or not question.strip():
+        return JsonResponse({"error": "Écris une question avant de l’envoyer."}, status=400)
+    if len(question) > MAX_QUESTION_LENGTH:
+        return JsonResponse(
+            {"error": f"La question ne peut pas dépasser {MAX_QUESTION_LENGTH} caractères."},
+            status=400,
+        )
+    if (
+        not isinstance(language, str)
+        or language not in VISITOR_ASSISTANT_LANGUAGES
+    ):
+        return JsonResponse({"error": "La langue sélectionnée n’est pas prise en charge."}, status=400)
+
+    return JsonResponse(answer_event_question(question.strip(), language))
 
 
 def _event_day(start):

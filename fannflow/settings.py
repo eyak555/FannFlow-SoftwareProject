@@ -167,6 +167,23 @@ NOMINATIM_USER_AGENT = os.environ.get(
     "FANNFLOW_NOMINATIM_USER_AGENT",
     "FannFlow/1.0 (event location search)",
 )
+
+# AI Event Architect — fournisseur OpenAI-compatible.
+AI_EVENT_ARCHITECT_API_URL = os.environ.get("FANNFLOW_AI_EVENT_ARCHITECT_API_URL", "")
+AI_EVENT_ARCHITECT_API_KEY = os.environ.get("FANNFLOW_AI_EVENT_ARCHITECT_API_KEY", "")
+AI_EVENT_ARCHITECT_MODEL = os.environ.get(
+    "FANNFLOW_AI_EVENT_ARCHITECT_MODEL",
+    "gpt-4o-mini",
+)
+AI_EVENT_ARCHITECT_TIMEOUT = int(
+    os.environ.get("FANNFLOW_AI_EVENT_ARCHITECT_TIMEOUT", "30")
+)
+ATTENDANCE_PREDICTOR_MODEL_PATH = Path(
+    os.environ.get(
+        "FANNFLOW_ATTENDANCE_PREDICTOR_MODEL_PATH",
+        str(BASE_DIR / "var" / "ai_models" / "attendance_predictor.joblib"),
+    )
+)
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
 

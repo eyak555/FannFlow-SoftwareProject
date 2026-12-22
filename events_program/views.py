@@ -14,7 +14,7 @@ from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import CharField, Count, Q, Sum
-from django.db.models.functions import Coalesce, TruncMonth
+from django.db.models.functions import Coalesce, TruncMonth, TruncWeek
 from django.http import Http404, HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -30,12 +30,25 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .ai_event_architect import (
+    AIEventArchitectError,
+    AIEventArchitectService,
+)
+from .attendance_predictor import (
+    AttendancePredictorError,
+    TrainingEvent,
+    predict_attendance,
+)
+from .theme_images import load_theme_image
+
 from registration_access.models import AccessPoint, Attendance, Registration
 from resources_operations.models import Venue
 from .entities import MODULE
 from .forms import (
     ActivityForm,
     ActivitySpeakerForm,
+    AttendancePredictionForm,
+    EventArchitectForm,
     EventDashboardFilterForm,
     EventForm,
     SpeakerForm,
@@ -382,6 +395,134 @@ def module_home(request):
             "calendar_today": timezone.localdate(),
             "page_title": MODULE["title"],
             "page_intro": MODULE["summary"],
+        },
+    )
+
+
+def event_architect(request):
+    proposal = request.session.pop("ai_event_architect_proposal", None)
+    form = EventArchitectForm(request.POST or None)
+
+    if request.method == "POST" and form.is_valid():
+        historical_events = (
+            Event.objects.filter(status=Event.Status.PUBLISHED)
+            .select_related("venue")
+            .prefetch_related("activities")
+            .order_by("-start_date")[:20]
+        )
+        historical_context = [
+            {
+                "title": event.title,
+                "description": event.description,
+                "event_type": event.event_type,
+                "category": event.category,
+                "location": event.venue.city if event.venue else event.location,
+                "capacity": event.capacity,
+                "activities": [
+                    {
+                        "title": activity.title,
+                        "description": activity.description,
+                        "activity_type": activity.activity_type,
+                    }
+                    for activity in event.activities.all()
+                ],
+            }
+            for event in historical_events
+        ]
+        try:
+            proposal = AIEventArchitectService().generate(
+                form.cleaned_data["idea"],
+                historical_context=historical_context,
+            )
+        except AIEventArchitectError as exc:
+            form.add_error("idea", str(exc))
+        else:
+            request.session["ai_event_architect_proposal"] = proposal
+            proposal = proposal
+
+    return render(
+        request,
+        "events_program/ai_event_architect.html",
+        {
+            "module": MODULE,
+            "form": form,
+            "proposal": proposal,
+            "page_title": "AI Event Architect",
+            "page_intro": (
+                "Transformez une idée en proposition d’événement structurée."
+            ),
+        },
+    )
+
+
+def attendance_predictor(request):
+    visible_events = _dashboard_event_queryset(request.user, None)[0].filter(
+        status=Event.Status.PUBLISHED,
+        end_date__gte=timezone.now(),
+    )
+    form = AttendancePredictionForm(
+        request.POST or None,
+        events=visible_events.order_by("start_date", "title"),
+    )
+    prediction = None
+
+    if request.method == "POST" and form.is_valid():
+        event = form.cleaned_data["event"]
+        rsvp_count = Registration.objects.filter(
+            event_id=event.pk,
+            status=Registration.STATUS_CONFIRMED,
+        ).count()
+        target = TrainingEvent(
+            event_date=timezone.localtime(event.start_date).date(),
+            rsvps=rsvp_count,
+            attendance=0,
+            waitlist=form.cleaned_data["waitlist"],
+            is_remote=form.cleaned_data["is_remote"],
+            capacity=event.capacity,
+        )
+        try:
+            prediction = predict_attendance(target)
+        except AttendancePredictorError as exc:
+            form.add_error(None, str(exc))
+        else:
+            prediction["event"] = event
+            prediction["rsvps"] = rsvp_count
+            prediction["capacity"] = event.capacity
+            prediction["predicted_attendance"] = min(
+                prediction["predicted_attendance"],
+                event.capacity,
+            )
+            prediction["predicted_no_shows"] = max(
+                rsvp_count - prediction["predicted_attendance"],
+                0,
+            )
+            weekly_registrations = (
+                Registration.objects.filter(event_id=event.pk)
+                .annotate(week=TruncWeek("registration_date"))
+                .values("week")
+                .annotate(value=Count("pk"))
+                .order_by("week")
+            )
+            prediction["registration_evolution"] = [
+                {
+                    "label": date_format(row["week"], "j M Y"),
+                    "value": row["value"],
+                }
+                for row in weekly_registrations
+            ]
+
+    return render(
+        request,
+        "events_program/attendance_predictor.html",
+        {
+            "module": MODULE,
+            "form": form,
+            "prediction": prediction,
+            "page_title": "AI Attendance Predictor",
+            "page_intro": (
+                "Estimez les présences et les absences à partir des RSVP "
+                "et des résultats historiques."
+            ),
         },
     )
 
@@ -916,12 +1057,29 @@ def crud_placeholder(request, entity, action, pk=None):
         return render(request, "events_program/list.html", context)
 
     if action in ("create", "update"):
+        is_ai_event_proposal = (
+            entity == "events"
+            and action == "create"
+            and request.GET.get("ai_event_architect") == "1"
+            and isinstance(
+                request.session.get("ai_event_architect_proposal"),
+                dict,
+            )
+        )
         if request.method == "POST":
             form = config["form"](request.POST, request.FILES, instance=obj)
             if form.is_valid():
+                theme_image_assigned = False
                 with transaction.atomic():
                     if entity == "events":
                         saved = form.save(commit=False)
+                        if is_ai_event_proposal and not form.cleaned_data.get("image"):
+                            theme_image = load_theme_image(saved.category)
+                            if theme_image:
+                                for validator in saved._meta.get_field("image").validators:
+                                    validator(theme_image)
+                                saved.image = theme_image
+                                theme_image_assigned = True
                         selected_venue = form.cleaned_data.get("venue")
                         latitude = form.cleaned_data.get("selected_latitude")
                         longitude = form.cleaned_data.get("selected_longitude")
@@ -945,7 +1103,19 @@ def crud_placeholder(request, entity, action, pk=None):
                         saved = form.save()
                     if entity == "activities":
                         _set_activity_speakers(saved, form.cleaned_data["speakers"])
-                messages.success(request, f"{title} enregistré avec succès.")
+                if is_ai_event_proposal:
+                    request.session.pop("ai_event_architect_proposal", None)
+                if is_ai_event_proposal and not form.cleaned_data.get("image") and not theme_image_assigned:
+                    messages.warning(
+                        request,
+                        "Événement créé. Aucune image n’a été trouvée dans le dossier "
+                        "de cette catégorie ; l’illustration par défaut est affichée.",
+                    )
+                else:
+                    messages.success(
+                        request,
+                        f"{title} enregistré avec succès.",
+                    )
                 return redirect(
                     "events_program:entity_detail",
                     entity=entity,
@@ -955,12 +1125,52 @@ def crud_placeholder(request, entity, action, pk=None):
             initial = {}
             if entity == "events" and action == "create":
                 initial["director"] = request.user
+                proposal = (
+                    request.session.get("ai_event_architect_proposal")
+                    if is_ai_event_proposal
+                    else None
+                )
+                if proposal:
+                    valid_categories = {
+                        value for value, _label in Event.Category.choices
+                    }
+                    valid_types = {
+                        value for value, _label in Event.EventType.choices
+                    }
+                    initial.update(
+                        {
+                            "title": proposal.get("title", ""),
+                            "description": proposal.get("description", ""),
+                            "event_type": (
+                                proposal.get("event_type")
+                                if proposal.get("event_type") in valid_types
+                                else Event.EventType.OTHER
+                            ),
+                            "category": (
+                                proposal.get("category")
+                                if proposal.get("category") in valid_categories
+                                else Event.Category.OTHER
+                            ),
+                            "capacity": proposal.get("capacity", 1),
+                            "ticket_price": proposal.get("ticket_price", 0),
+                            "vip_ticket_price": proposal.get("ticket_price", 0),
+                            "location": proposal.get("location", "Tunis"),
+                        }
+                    )
             if entity == "activities" and action == "create":
                 event_id = request.GET.get("event", "")
                 if event_id.isdecimal():
                     initial["event"] = Event.objects.filter(pk=int(event_id)).first()
             form = config["form"](instance=obj, initial=initial)
-        context.update(form=form, page_title=f"{ACTION_LABELS[action]} — {title}")
+        context.update(
+            form=form,
+            page_title=f"{ACTION_LABELS[action]} — {title}",
+            is_ai_event_proposal=(
+                is_ai_event_proposal
+                if entity == "events" and action == "create"
+                else False
+            ),
+        )
         if entity == "events":
             context["osm_tile_url"] = settings.OSM_TILE_URL
             context["geocode_url"] = reverse("events_program:geocode")

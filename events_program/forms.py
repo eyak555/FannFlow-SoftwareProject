@@ -11,6 +11,50 @@ from resources_operations.models import Venue
 from .models import Activity, ActivitySpeaker, Event, Speaker
 
 
+class EventArchitectForm(forms.Form):
+    idea = forms.CharField(
+        label="Votre idée d’événement",
+        min_length=20,
+        max_length=4000,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 8,
+                "placeholder": (
+                    "Décrivez le thème, la durée, le lieu, le public cible "
+                    "et les objectifs attendus..."
+                ),
+            }
+        ),
+    )
+
+
+def _parse_remote_choice(value):
+    return value == "true"
+
+
+class AttendancePredictionForm(forms.Form):
+    event = forms.ModelChoiceField(
+        queryset=Event.objects.none(),
+        label="Événement",
+        empty_label="— Choisir un événement —",
+    )
+    is_remote = forms.TypedChoiceField(
+        label="Format",
+        choices=(("false", "En présentiel"), ("true", "À distance")),
+        coerce=_parse_remote_choice,
+    )
+    waitlist = forms.IntegerField(
+        label="Participants en liste d’attente",
+        min_value=0,
+        initial=0,
+        help_text="FannFlow ne stocke pas encore de liste d’attente pour ses événements.",
+    )
+
+    def __init__(self, *args, events, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["event"].queryset = events
+
+
 class VenueSelect(forms.Select):
     def __init__(self, *args, venue_data=None, **kwargs):
         self.venue_data = venue_data or {}

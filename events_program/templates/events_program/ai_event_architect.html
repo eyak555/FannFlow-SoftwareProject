@@ -1,0 +1,99 @@
+{% extends "core/base.html" %}
+{% load static %}
+
+{% block content %}
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">{{ module.code }} · Intelligence artificielle</p>
+      <h1>{{ page_title }}</h1>
+      <p class="lede">{{ page_intro }}</p>
+    </div>
+  </header>
+
+  <section class="ff-form ff-form--event" aria-labelledby="architect-input-title">
+    <div class="form-section__heading">
+      <p class="panel-kicker">Génération intelligente</p>
+      <h2 id="architect-input-title">Décrire votre événement</h2>
+    </div>
+    <form method="post">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      <div class="field{% if form.idea.errors %} field--error{% endif %}">
+        <label for="{{ form.idea.id_for_label }}">{{ form.idea.label }}</label>
+        {{ form.idea }}
+        {{ form.idea.errors }}
+        <p class="hint">Minimum 20 caractères. La génération utilise les événements autorisés comme contexte et ne fabrique pas de données historiques.</p>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Générer la proposition</button>
+        <a class="btn btn-secondary" href="{% url 'events_program:home' %}">Retour au tableau de bord</a>
+      </div>
+    </form>
+  </section>
+
+  {% if proposal %}
+    <section class="event-dash-panel" aria-labelledby="architect-result-title">
+      <div class="event-dash-panel__heading">
+        <div>
+          <p class="panel-kicker">Résultat généré</p>
+          <h2 id="architect-result-title">{{ proposal.title }}</h2>
+        </div>
+        <a class="btn btn-primary" href="{% url 'events_program:entity_create' 'events' %}?ai_event_architect=1">Compléter et créer l’événement</a>
+      </div>
+
+      <dl class="detail-grid">
+        <dt>Thème principal</dt><dd>{{ proposal.main_theme|default:"—" }}</dd>
+        <dt>Description</dt><dd>{{ proposal.description|linebreaksbr }}</dd>
+        <dt>Public cible</dt><dd>{{ proposal.target_audience }}</dd>
+        <dt>Participants attendus</dt><dd>{{ proposal.expected_participants|default:proposal.capacity }}</dd>
+        <dt>Durée</dt><dd>{{ proposal.duration_days }} jour{% if proposal.duration_days != 1 %}s{% endif %}</dd>
+        <dt>Capacité</dt><dd>{{ proposal.capacity }}</dd>
+        <dt>Lieu proposé</dt><dd>{{ proposal.location }}</dd>
+        <dt>Langue</dt><dd>{{ proposal.language_requirements }}</dd>
+        <dt>Prix Standard suggéré</dt><dd>{{ proposal.ticket_price }} DT</dd>
+      </dl>
+
+      {% if proposal.objectives %}
+        <div class="field">
+          <p><strong>Objectifs</strong></p>
+          <ul>{% for objective in proposal.objectives %}<li>{{ objective }}</li>{% endfor %}</ul>
+        </div>
+      {% endif %}
+      {% if proposal.main_topics %}
+        <div class="field">
+          <p><strong>Sujets principaux</strong></p>
+          <ul>{% for topic in proposal.main_topics %}<li>{{ topic }}</li>{% endfor %}</ul>
+        </div>
+      {% endif %}
+      {% if proposal.suggested_structure %}
+        <div class="field">
+          <p><strong>Structure suggérée</strong></p>
+          <p>{{ proposal.suggested_structure|linebreaksbr }}</p>
+        </div>
+      {% endif %}
+      {% if proposal.activities %}
+        <div class="field">
+          <p><strong>Programme suggéré</strong></p>
+          <div class="table-wrap">
+            <table class="ff-table">
+              <thead><tr><th>Jour</th><th>Activité</th><th>Type</th><th>Durée</th><th>Capacité</th><th>Salle</th></tr></thead>
+              <tbody>
+                {% for activity in proposal.activities %}
+                  <tr>
+                    <td>{{ activity.day }}</td>
+                    <td><strong>{{ activity.title }}</strong>{% if activity.description %}<br><small>{{ activity.description }}</small>{% endif %}</td>
+                    <td>{{ activity.activity_type }}</td>
+                    <td>{{ activity.duration_minutes }} min</td>
+                    <td>{{ activity.capacity|default:"—" }}</td>
+                    <td>{{ activity.room|default:"—" }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {% endif %}
+      <p class="hint">Le formulaire de création reprendra cette proposition. Complète les dates obligatoires puis enregistre : l’événement apparaîtra alors dans la liste. Une image de son dossier de catégorie sera attribuée automatiquement si tu n’en importes pas une autre.</p>
+    </section>
+  {% endif %}
+{% endblock %}

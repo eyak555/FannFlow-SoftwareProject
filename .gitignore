@@ -6,3 +6,4 @@ staticfiles/
 .venv/
 venv/
 media/
+var/ai_models/
