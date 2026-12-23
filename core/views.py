@@ -1,4 +1,6 @@
+import asyncio
 import json
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
@@ -6,7 +8,8 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
-from django.http import JsonResponse
+from django.db.models.functions import Lower
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -65,7 +68,8 @@ DATE_PERIODS = [
 
 @require_POST
 def visitor_assistant(request):
-    if request.content_type != "application/json":
+    content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
         return JsonResponse(
             {"error": "La requête doit être envoyée au format JSON."},
             status=415,
@@ -92,7 +96,105 @@ def visitor_assistant(request):
     ):
         return JsonResponse({"error": "La langue sélectionnée n’est pas prise en charge."}, status=400)
 
-    return JsonResponse(answer_event_question(question.strip(), language))
+    context = payload.get("context") or {}
+    if not isinstance(context, dict):
+        context = {}
+    current_path = payload.get("current_path", "")
+    if not isinstance(current_path, str):
+        current_path = ""
+    current_event_id = payload.get("current_event_id")
+    if isinstance(current_event_id, str) and current_event_id.isdigit():
+        current_event_id = int(current_event_id)
+    elif not isinstance(current_event_id, int) or isinstance(current_event_id, bool):
+        current_event_id = None
+    last_events = payload.get("last_events")
+    if not isinstance(last_events, list):
+        last_events = []
+
+    return JsonResponse(
+        answer_event_question(
+            question.strip(),
+            language,
+            context,
+            current_path=current_path,
+            current_event_id=current_event_id,
+            last_events=last_events,
+            user=request.user,
+        )
+    )
+
+
+TTS_VOICES = {
+    "tn": "ar-TN-ReemNeural",
+    "en": "en-US-AriaNeural",
+    "fr": "fr-FR-YvetteNeural",
+}
+MAX_TTS_LENGTH = 600
+_TTS_CACHE = OrderedDict()
+_TTS_CACHE_LIMIT = 64
+
+
+async def _synthesize_tts_bytes(text, voice):
+    import edge_tts
+
+    communicator = edge_tts.Communicate(text, voice)
+    buffer = bytearray()
+    async for chunk in communicator.stream():
+        if chunk.get("type") == "audio":
+            buffer.extend(chunk["data"])
+    return bytes(buffer)
+
+
+@require_POST
+def visitor_assistant_tts(request):
+    """Synthesize natural neural speech (ar-TN, en-US, fr-FR) for the voice agent."""
+    content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return JsonResponse(
+            {"error": "La requête doit être envoyée au format JSON."},
+            status=415,
+        )
+    try:
+        payload = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({"error": "La requête JSON est invalide."}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({"error": "La requête JSON est invalide."}, status=400)
+
+    text = payload.get("text")
+    language = payload.get("language", "fr")
+    if not isinstance(text, str) or not text.strip():
+        return JsonResponse({"error": "Aucun texte à lire."}, status=400)
+    if language not in TTS_VOICES:
+        language = "fr"
+
+    clean_text = text.strip()[:MAX_TTS_LENGTH]
+    voice = TTS_VOICES[language]
+    cache_key = (voice, clean_text)
+
+    audio = _TTS_CACHE.get(cache_key)
+    if audio is not None:
+        _TTS_CACHE.move_to_end(cache_key)
+    else:
+        try:
+            audio = asyncio.run(_synthesize_tts_bytes(clean_text, voice))
+        except Exception:
+            return JsonResponse(
+                {"error": "Synthèse vocale serveur indisponible."},
+                status=503,
+            )
+        if not audio:
+            return JsonResponse(
+                {"error": "Audio vide."},
+                status=503,
+            )
+        _TTS_CACHE[cache_key] = audio
+        while len(_TTS_CACHE) > _TTS_CACHE_LIMIT:
+            _TTS_CACHE.popitem(last=False)
+
+    response = HttpResponse(audio, content_type="audio/mpeg")
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def _event_day(start):
@@ -149,13 +251,14 @@ def events(request):
     """Catalogue public paginé, filtré et recherché en base."""
     filters = {
         key: request.GET.get(key, "").strip()
-        for key in ("q", "salle", "date", "categorie", "status", "sort")
+        for key in ("q", "salle", "date", "mois", "categorie", "status", "sort", "gratuit")
     }
     queryset = Event.objects.filter(status=Event.Status.PUBLISHED)
     if filters["q"]:
         queryset = queryset.filter(
             Q(title__icontains=filters["q"])
             | Q(description__icontains=filters["q"])
+            | Q(location__icontains=filters["q"])
         )
 
     venues = list(
@@ -171,9 +274,28 @@ def events(request):
         queryset = queryset.filter(category=filters["categorie"])
     if filters["salle"] in venues:
         queryset = queryset.filter(location=filters["salle"])
+    if filters["gratuit"] in {"1", "true", "oui"}:
+        filters["gratuit"] = "1"
+        queryset = queryset.filter(ticket_price=0)
+    else:
+        filters["gratuit"] = ""
 
     today = timezone.localdate()
-    if filters["date"] in {value for value, _ in DATE_PERIODS}:
+    if filters["mois"] and len(filters["mois"]) == 7 and filters["mois"][4] == "-":
+        try:
+            year_val, month_val = int(filters["mois"][:4]), int(filters["mois"][5:])
+            if 2000 <= year_val <= 2100 and 1 <= month_val <= 12:
+                first_day = datetime(year_val, month_val, 1).date()
+                last_day = (first_day.replace(day=28) + timedelta(days=4)).replace(day=1)
+                start = timezone.make_aware(datetime.combine(first_day, datetime.min.time()))
+                end = timezone.make_aware(datetime.combine(last_day, datetime.min.time()))
+                queryset = queryset.filter(start_date__gte=start, start_date__lt=end)
+            else:
+                filters["mois"] = ""
+        except ValueError:
+            filters["mois"] = ""
+    elif filters["date"] in {value for value, _ in DATE_PERIODS}:
+        filters["mois"] = ""
         if filters["date"] == "aujourdhui":
             first_day = today
             last_day = today + timedelta(days=1)
@@ -193,6 +315,8 @@ def events(request):
         start = timezone.make_aware(datetime.combine(first_day, datetime.min.time()))
         end = timezone.make_aware(datetime.combine(last_day, datetime.min.time()))
         queryset = queryset.filter(start_date__gte=start, start_date__lt=end)
+    else:
+        filters["mois"] = ""
 
     status_filters = {
         "upcoming": Q(start_date__gt=timezone.now()),
@@ -205,8 +329,10 @@ def events(request):
     sort_options = {
         "date": ("start_date", "Date : plus proche"),
         "date_desc": ("-start_date", "Date : plus éloignée"),
-        "title": ("title", "Nom : A à Z"),
-        "title_desc": ("-title", "Nom : Z à A"),
+        "title": (Lower("title"), "Nom : A à Z"),
+        "title_desc": (Lower("title").desc(), "Nom : Z à A"),
+        "price": ("ticket_price", "Prix : croissant"),
+        "price_desc": ("-ticket_price", "Prix : décroissant"),
     }
     sort = filters["sort"] if filters["sort"] in sort_options else "date"
     queryset = queryset.order_by(sort_options[sort][0], "pk")
@@ -220,7 +346,10 @@ def events(request):
     ]
     pagination_filters = request.GET.copy()
     pagination_filters.pop("page", None)
-    has_filters = any(filters[key] for key in ("q", "salle", "date", "categorie", "status"))
+    has_filters = any(
+        filters[key] for key in ("q", "salle", "date", "mois", "categorie", "status", "gratuit")
+    )
+    has_sort = sort != "date"
     return render(
         request,
         "core/events.html",
@@ -236,6 +365,7 @@ def events(request):
             "pagination_query": pagination_filters.urlencode(),
             "result_count": paginator.count,
             "has_filters": has_filters,
+            "has_sort": has_sort,
             "unfiltered_count": Event.objects.filter(status=Event.Status.PUBLISHED).count(),
             "categories": categories,
             "selected_category": filters["categorie"],

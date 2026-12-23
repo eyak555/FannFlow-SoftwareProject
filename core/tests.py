@@ -99,10 +99,13 @@ class VisitorAssistantTests(TestCase):
             status=status,
         )
 
-    def ask(self, message, language):
+    def ask(self, message, language, context=None):
+        payload = {"message": message, "language": language}
+        if context is not None:
+            payload["context"] = context
         return self.client.post(
             reverse("core:visitor_assistant"),
-            data=json.dumps({"message": message, "language": language}),
+            data=json.dumps(payload),
             content_type="application/json",
         )
 
@@ -113,7 +116,30 @@ class VisitorAssistantTests(TestCase):
         payload = response.json()
         self.assertEqual(payload["total"], 1)
         self.assertEqual(payload["events"][0]["title"], self.event.title)
+        self.assertIn(self.event.title, payload["spoken"])
         self.assertEqual(payload["filter_url"], "/evenements/?date=mois")
+
+    def test_named_month_stays_a_search_and_is_spoken_with_the_matching_event(self):
+        month_name = (
+            "janvier",
+            "février",
+            "mars",
+            "avril",
+            "mai",
+            "juin",
+            "juillet",
+            "août",
+            "septembre",
+            "octobre",
+            "novembre",
+            "décembre",
+        )[timezone.localdate().month - 1]
+        payload = self.ask(f"Événements en {month_name}", "fr").json()
+
+        self.assertEqual(payload["total"], 1)
+        self.assertNotIn("Je peux chercher", payload["answer"])
+        self.assertIn("Voici les premiers résultats", payload["spoken"])
+        self.assertIn(self.event.title, payload["spoken"])
 
     def test_english_category_question_filters_results_and_tunisian_derja_is_answered(self):
         english = self.ask("Show music events this month", "en").json()
@@ -124,6 +150,25 @@ class VisitorAssistantTests(TestCase):
         self.assertIn("categorie=music_festival", english["filter_url"])
         self.assertIn("لقيت", derja["answer"])
         self.assertEqual(derja["events"][0]["title"], self.event.title)
+
+    def test_follow_up_keeps_the_previous_period_and_a_new_question_does_not(self):
+        month = self.ask("Quels événements ce mois-ci ?", "fr").json()
+        follow_up = self.ask("Et les concerts", "fr", context=month["filters"]).json()
+        fresh = self.ask(
+            "Quels événements ce week-end ?",
+            "fr",
+            context={"date": "mois", "categorie": Event.Category.MUSIC},
+        ).json()
+        reset = self.ask("Nouvelle recherche", "fr", context=month["filters"]).json()
+
+        self.assertEqual(follow_up["total"], 1)
+        self.assertIn("date=mois", follow_up["filter_url"])
+        self.assertIn("categorie=music_festival", follow_up["filter_url"])
+        self.assertIn("Et les ateliers", follow_up["suggestions"])
+        self.assertNotIn("categorie=music_festival", fresh["filter_url"])
+        self.assertIn("date=week-end", fresh["filter_url"])
+        self.assertNotIn("date=mois", reset["filter_url"])
+        self.assertIn("Je peux chercher", reset["answer"])
 
     def test_visitor_assistant_validates_payload_without_requiring_login(self):
         invalid_language = self.client.post(
@@ -137,6 +182,301 @@ class VisitorAssistantTests(TestCase):
             self.client.get(reverse("core:visitor_assistant")).status_code,
             405,
         )
+
+    def test_sort_a_to_z_and_z_to_a_orders_in_fr_en_and_derja(self):
+        alpha = self.make_event(
+            "Atelier Jazz",
+            self.next_month_start + timedelta(days=2),
+            Event.Category.WORKSHOP,
+        )
+        zeta = self.make_event(
+            "Zumba Festival",
+            self.next_month_start + timedelta(days=1),
+            Event.Category.MUSIC,
+        )
+
+        fr_az = self.ask("filtre moi les evenemet de a -z", "fr").json()
+        self.assertEqual(fr_az["action"]["type"], "apply_filters")
+        self.assertTrue(fr_az["action"]["auto_execute"])
+        self.assertIn("sort=title", fr_az["action"]["url"])
+        self.assertEqual(fr_az["events"][0]["title"], alpha.title)
+
+        en_za = self.ask("sort events z to a", "en").json()
+        self.assertEqual(en_za["action"]["type"], "apply_filters")
+        self.assertTrue(en_za["action"]["auto_execute"])
+        self.assertIn("sort=title_desc", en_za["action"]["url"])
+        self.assertEqual(en_za["events"][0]["title"], zeta.title)
+
+        tn_az = self.ask("رتبلي التظاهرات من أ إلى ي", "tn").json()
+        self.assertEqual(tn_az["language"], "tn")
+        self.assertEqual(tn_az["action"]["type"], "apply_filters")
+        self.assertTrue(tn_az["action"]["auto_execute"])
+        self.assertIn("sort=title", tn_az["action"]["url"])
+        self.assertEqual(tn_az["events"][0]["title"], alpha.title)
+
+    def test_open_event_detail_with_code_switching_fuzzy_and_ordinal(self):
+        kizuna = self.make_event(
+            "kizuna",
+            self.next_month_start + timedelta(days=5),
+            Event.Category.HACKATHON,
+        )
+
+        mixed = self.ask("show me le detail de l'evenment kizuna", "fr").json()
+        self.assertEqual(mixed["intent"], "open_event")
+        self.assertEqual(mixed["action"]["type"], "open_event")
+        self.assertTrue(mixed["action"]["auto_execute"])
+        self.assertEqual(mixed["action"]["url"], kizuna.get_absolute_url())
+
+        fuzzy_tn = self.ask("وريني تفاصيل كيزونا kizona", "tn").json()
+        self.assertEqual(fuzzy_tn["language"], "tn")
+        self.assertEqual(fuzzy_tn["action"]["type"], "open_event")
+        self.assertEqual(fuzzy_tn["action"]["url"], kizuna.get_absolute_url())
+
+        # Ordinal reference from previous results list
+        ordinal_resp = self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({
+                "message": "open the first one",
+                "language": "en",
+                "last_events": [{"id": kizuna.pk, "title": kizuna.title}],
+            }),
+            content_type="application/json",
+        ).json()
+        self.assertEqual(ordinal_resp["action"]["type"], "open_event")
+        self.assertEqual(ordinal_resp["action"]["url"], kizuna.get_absolute_url())
+
+    def test_event_info_and_registration_use_current_page_event_context(self):
+        event = Event.objects.create(
+            title="Nuit du Luth",
+            description="Soirée musicale.",
+            event_type=Event.EventType.CONCERT,
+            category=Event.Category.MUSIC,
+            start_date=self.next_month_start + timedelta(days=3),
+            end_date=self.next_month_start + timedelta(days=3, hours=2),
+            registration_deadline=self.next_month_start + timedelta(days=2),
+            capacity=150,
+            ticket_price=25,
+            vip_ticket_price=60,
+            location="Carthage",
+            status=Event.Status.PUBLISHED,
+        )
+        price = self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({
+                "message": "Combien coûte le billet ?",
+                "language": "fr",
+                "current_path": event.get_absolute_url(),
+                "current_event_id": event.pk,
+            }),
+            content_type="application/json",
+        ).json()
+        self.assertEqual(price["intent"], "event_info_price")
+        self.assertIn("25 DT", price["answer"])
+        self.assertIn("60 DT", price["answer"])
+
+        register = self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({
+                "message": "سجلني في التظاهرة هاذي",
+                "language": "tn",
+                "current_path": event.get_absolute_url(),
+                "current_event_id": event.pk,
+            }),
+            content_type="application/json",
+        ).json()
+        self.assertEqual(register["intent"], "register_event")
+        self.assertEqual(register["action"]["type"], "open_registration")
+        self.assertTrue(register["action"]["auto_execute"])
+        self.assertIn(f"event_id%3D{event.pk}", register["action"]["url"])
+
+    def test_navigation_scroll_language_switch_and_free_filter(self):
+        Event.objects.create(
+            title="Atelier Gratuit",
+            description="Gratuit pour tous.",
+            event_type=Event.EventType.WORKSHOP,
+            category=Event.Category.WORKSHOP,
+            start_date=self.next_month_start + timedelta(days=4),
+            end_date=self.next_month_start + timedelta(days=4, hours=2),
+            registration_deadline=self.next_month_start + timedelta(days=3),
+            capacity=50,
+            ticket_price=0,
+            location="Sousse",
+            status=Event.Status.PUBLISHED,
+        )
+
+        paid_event = Event.objects.create(
+            title="Soirée Payante",
+            description="Avec billet.",
+            event_type=Event.EventType.CONCERT,
+            category=Event.Category.MUSIC,
+            start_date=self.next_month_start + timedelta(days=2),
+            end_date=self.next_month_start + timedelta(days=2, hours=2),
+            registration_deadline=self.next_month_start + timedelta(days=1),
+            capacity=50,
+            ticket_price=45,
+            location="Sousse",
+            status=Event.Status.PUBLISHED,
+        )
+
+        free_tn = self.ask("وريني التظاهرات ببلاش", "tn").json()
+        self.assertIn("gratuit=1", free_tn["action"]["url"])
+        free_titles = [ev["title"] for ev in free_tn["events"]]
+        self.assertIn("Atelier Gratuit", free_titles)
+        self.assertNotIn(paid_event.title, free_titles)
+
+        cal = self.ask("affiche le calendrier de juin", "fr").json()
+        self.assertEqual(cal["action"]["type"], "calendar_month")
+        self.assertTrue(cal["action"]["month"].endswith("-06"))
+
+        switch = self.ask("parle en anglais", "fr").json()
+        self.assertEqual(switch["language"], "en")
+        self.assertEqual(switch["action"]["type"], "set_language")
+        self.assertEqual(switch["action"]["language"], "en")
+
+        scroll = self.ask("scroll down", "en").json()
+        self.assertEqual(scroll["action"]["type"], "scroll")
+        self.assertEqual(scroll["action"]["direction"], "down")
+
+        # Reset filters on catalogue page executes in place
+        reset_resp = self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({
+                "message": "efface les filtres",
+                "language": "fr",
+                "current_path": reverse("core:events"),
+                "context": {"sort": "title", "categorie": Event.Category.MUSIC},
+            }),
+            content_type="application/json",
+        ).json()
+        self.assertEqual(reset_resp["intent"], "reset")
+        self.assertEqual(reset_resp["action"]["type"], "apply_filters")
+        self.assertEqual(reset_resp["action"]["url"], reverse("core:events"))
+
+    def test_events_catalog_supports_case_insensitive_sort_month_and_free_filters(self):
+        self.make_event(
+            "alpha event",
+            self.next_month_start + timedelta(days=2),
+            Event.Category.WORKSHOP,
+        )
+        Event.objects.create(
+            title="Beta Free",
+            description="Libre.",
+            event_type=Event.EventType.CONCERT,
+            category=Event.Category.MUSIC,
+            start_date=self.next_month_start + timedelta(days=1),
+            end_date=self.next_month_start + timedelta(days=1, hours=2),
+            registration_deadline=self.next_month_start,
+            capacity=80,
+            ticket_price=0,
+            location="Tunis",
+            status=Event.Status.PUBLISHED,
+        )
+
+        sorted_resp = self.client.get(reverse("core:events"), {"sort": "title"})
+        titles = [item["title"] for item in sorted_resp.context["events"]["items"]]
+        self.assertEqual(titles[0], "alpha event")
+        self.assertEqual(titles[1], "Beta Free")
+
+        free_resp = self.client.get(reverse("core:events"), {"gratuit": "1"})
+        free_titles = [item["title"] for item in free_resp.context["events"]["items"]]
+        self.assertIn("Beta Free", free_titles)
+
+        month_param = f"{self.next_month_start.year:04d}-{self.next_month_start.month:02d}"
+        month_resp = self.client.get(reverse("core:events"), {"mois": month_param})
+        self.assertEqual(month_resp.context["result_count"], 3)
+
+    def test_unknown_event_detail_request_lists_available_events(self):
+        resp = self.ask("ouvre l'événement inexistant zzzzz", "fr").json()
+        self.assertEqual(resp["intent"], "event_not_found")
+        self.assertIsNone(resp["action"])
+        self.assertGreaterEqual(len(resp["events"]), 1)
+
+    def test_json_charset_content_type_is_accepted(self):
+        resp = self.client.post(
+            reverse("core:visitor_assistant"),
+            data=json.dumps({"message": "trie de A à Z", "language": "fr"}),
+            content_type="application/json; charset=utf-8",
+        )
+        self.assertEqual(resp.status_code, 200)
+
+    def test_greetings_smalltalk_and_derja_auto_detection(self):
+        salut = self.ask("salut", "auto").json()
+        self.assertEqual(salut["language"], "fr")
+        self.assertEqual(salut["intent"], "greeting")
+        self.assertIn("Salut", salut["answer"])
+        self.assertEqual(salut["events"], [])
+
+        hello = self.ask("hello", "auto").json()
+        self.assertEqual(hello["language"], "en")
+        self.assertEqual(hello["intent"], "greeting")
+
+        # Derja Arabizi and Arabic MUST reply in Tunisian Derja even if UI stayed on "fr"
+        aslema = self.ask("aslema", "fr").json()
+        self.assertEqual(aslema["language"], "tn")
+        self.assertEqual(aslema["intent"], "greeting")
+        self.assertIn("عسلامة", aslema["answer"])
+
+        derja_order = self.ask("rattebli el events mn a l z", "fr").json()
+        self.assertEqual(derja_order["language"], "tn")
+        self.assertEqual(derja_order["action"]["type"], "apply_filters")
+        self.assertIn("sort=title", derja_order["action"]["url"])
+
+        derja_ar = self.ask("شنية التظاهرات هذا الشهر؟", "fr").json()
+        self.assertEqual(derja_ar["language"], "tn")
+        self.assertIn("لقيت", derja_ar["answer"])
+
+        thanks_tn = self.ask("aychek", "auto").json()
+        self.assertEqual(thanks_tn["language"], "tn")
+        self.assertEqual(thanks_tn["intent"], "thanks")
+
+        cap_fr = self.ask("tu peux faire quoi ?", "auto").json()
+        self.assertEqual(cap_fr["intent"], "capabilities")
+
+        # Unrecognized chat shouldn't dump "found X events"
+        unknown = self.ask("blablabla test", "fr").json()
+        self.assertEqual(unknown["intent"], "fallback")
+        self.assertEqual(unknown["events"], [])
+
+        # Greeting combined with a real order still executes the order!
+        combined = self.ask("salut trie les événements de A à Z", "auto").json()
+        self.assertEqual(combined["intent"], "sort_events")
+        self.assertEqual(combined["action"]["type"], "apply_filters")
+
+    def test_tts_endpoint_uses_matching_neural_voice_and_validates_payload(self):
+        from unittest.mock import AsyncMock, patch
+
+        self.assertEqual(
+            self.client.get(reverse("core:visitor_assistant_tts")).status_code,
+            405,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("core:visitor_assistant_tts"),
+                data=json.dumps({"text": "", "language": "tn"}),
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+
+        with patch("core.views._synthesize_tts_bytes", new=AsyncMock(return_value=b"ID3fake")) as mock_tts:
+            resp_tn = self.client.post(
+                reverse("core:visitor_assistant_tts"),
+                data=json.dumps({"text": "عسلامة", "language": "tn"}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp_tn.status_code, 200)
+            self.assertEqual(resp_tn["Content-Type"], "audio/mpeg")
+            self.assertEqual(resp_tn.content, b"ID3fake")
+            mock_tts.assert_awaited_once_with("عسلامة", "ar-TN-ReemNeural")
+
+        with patch("core.views._synthesize_tts_bytes", new=AsyncMock(return_value=b"ID3en")) as mock_tts:
+            resp_en = self.client.post(
+                reverse("core:visitor_assistant_tts"),
+                data=json.dumps({"text": "Hello", "language": "en"}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp_en.status_code, 200)
+            mock_tts.assert_awaited_once_with("Hello", "en-US-AriaNeural")
 
 
 class BackOfficeAccessTests(TestCase):

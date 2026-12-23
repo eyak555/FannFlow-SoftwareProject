@@ -6,6 +6,7 @@
 {% endblock %}
 
 {% block content %}
+  <div data-event-detail="{{ event.pk }}" data-event-title="{{ event.title }}">
   <header class="page-hero">
     <p class="eyebrow">{{ event.get_event_type_display }}{% if event.category %} · {{ event.category_display }}{% endif %}</p>
     <h1>{{ event.title }}</h1>
@@ -61,6 +62,7 @@
       <p>Le programme détaillé sera bientôt disponible.</p>
     {% endfor %}
   </section>
+  </div>
 {% endblock %}
 
 {% block extra_js %}

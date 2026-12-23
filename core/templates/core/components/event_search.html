@@ -63,6 +63,12 @@ Paramètre : search = {venues, periods, filters}. Envoie vers le catalogue publi
       {% endfor %}
     </select>
   </label>
+  {% if search.filters.mois %}
+    <input type="hidden" name="mois" value="{{ search.filters.mois }}">
+  {% endif %}
+  {% if search.filters.gratuit %}
+    <input type="hidden" name="gratuit" value="{{ search.filters.gratuit }}">
+  {% endif %}
   <button class="event-search__submit" type="submit">
     <i data-lucide="search" aria-hidden="true"></i> Rechercher
   </button>

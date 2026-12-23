@@ -1,4 +1,4 @@
-<div class="visitor-assistant" data-visitor-assistant data-api-url="{% url 'core:visitor_assistant' %}">
+<div class="visitor-assistant" data-visitor-assistant data-api-url="{% url 'core:visitor_assistant' %}" data-tts-url="{% url 'core:visitor_assistant_tts' %}">
   <button
     class="visitor-assistant__launcher"
     type="button"
@@ -20,32 +20,42 @@
   >
     <header class="visitor-assistant__header">
       <div>
-        <p class="visitor-assistant__eyebrow">FannFlow</p>
-        <h2 id="visitor-assistant-title">Assistant des événements</h2>
+        <p class="visitor-assistant__eyebrow" data-assistant-eyebrow>FannFlow · Agent vocal</p>
+        <h2 id="visitor-assistant-title" data-assistant-title>Assistant des événements</h2>
       </div>
-      <button class="visitor-assistant__icon-button" type="button" data-assistant-close aria-label="Fermer l’assistant">
-        <i data-lucide="x" aria-hidden="true"></i>
-      </button>
+      <div class="visitor-assistant__header-actions">
+        <button class="visitor-assistant__icon-button visitor-assistant__icon-button--header" type="button" data-assistant-clear aria-label="Nouvelle conversation" title="Nouvelle conversation">
+          <i data-lucide="rotate-ccw" aria-hidden="true"></i>
+        </button>
+        <button class="visitor-assistant__icon-button visitor-assistant__icon-button--header" type="button" data-assistant-close aria-label="Fermer l’assistant">
+          <i data-lucide="x" aria-hidden="true"></i>
+        </button>
+      </div>
     </header>
 
     <div class="visitor-assistant__controls">
-      <label for="visitor-assistant-language">Langue</label>
+      <label for="visitor-assistant-language" data-assistant-language-label>Langue</label>
       <select id="visitor-assistant-language" data-assistant-language>
+        <option value="auto" selected>Auto (FR / EN / Derja)</option>
         <option value="fr">Français</option>
         <option value="en">English</option>
         <option value="tn">Derja tunisienne</option>
       </select>
       <label class="visitor-assistant__voice-toggle">
         <input type="checkbox" data-assistant-voice checked>
-        <span>Lire les réponses</span>
+        <span data-assistant-voice-label>Lire les réponses</span>
       </label>
+      <button class="visitor-assistant__stop-speech" type="button" data-assistant-stop-speech aria-label="Arrêter la lecture" title="Arrêter la lecture" hidden>
+        <i data-lucide="volume-x" aria-hidden="true"></i>
+      </button>
     </div>
 
     <ol class="visitor-assistant__messages" data-assistant-messages aria-live="polite" aria-relevant="additions text"></ol>
+    <div class="visitor-assistant__suggestions" data-assistant-suggestions hidden></div>
 
     <form class="visitor-assistant__form" data-assistant-form>
       {% csrf_token %}
-      <label class="visually-hidden" for="visitor-assistant-question">Votre question</label>
+      <label class="visually-hidden" for="visitor-assistant-question">Votre ordre ou question</label>
       <input
         class="visitor-assistant__input"
         id="visitor-assistant-question"
@@ -53,20 +63,20 @@
         maxlength="500"
         autocomplete="off"
         data-assistant-input
-        placeholder="Ex. : quels événements ce mois-ci ?"
+        placeholder="Ex. : trie de A à Z, ouvre un événement…"
         required
       >
-      <button class="visitor-assistant__icon-button" type="button" data-assistant-mic aria-label="Dicter une question">
+      <button class="visitor-assistant__icon-button" type="button" data-assistant-mic aria-label="Donner un ordre vocal">
         <i data-lucide="mic" aria-hidden="true"></i>
       </button>
       <button class="visitor-assistant__send" type="submit" data-assistant-send>
         <i data-lucide="send" aria-hidden="true"></i>
-        <span>Envoyer</span>
+        <span data-assistant-send-label>Envoyer</span>
       </button>
     </form>
     <p class="visitor-assistant__status" data-assistant-status role="status" aria-live="polite"></p>
-    <p class="visitor-assistant__privacy">
-      La dictée nécessite un navigateur compatible et l’autorisation du micro. Sa disponibilité dépend du navigateur et de la langue.
+    <p class="visitor-assistant__privacy" data-assistant-privacy>
+      Parlez librement en français, anglais ou derja : l’agent exécute l’action et vous répond à voix haute.
     </p>
   </section>
 </div>
