@@ -7,6 +7,7 @@
     <p>Découvrez les événements culturels publiés sur FannFlow et réservez votre place.</p>
   </header>
 
+  <div data-events-catalog>
   <div class="event-search-wrap">{% include "core/components/event_search.html" %}</div>
 
   {% if events.items %}
@@ -15,7 +16,7 @@
         {{ result_count }} événement{{ result_count|pluralize }} trouvé{{ result_count|pluralize }}.
         Page {{ page_obj.number }} sur {{ page_obj.paginator.num_pages }}.
       </p>
-      {% if has_filters %}<a class="btn btn-ghost btn-sm" href="{% url 'core:events' %}">Effacer les filtres</a>{% endif %}
+      {% if has_filters or has_sort %}<a class="btn btn-ghost btn-sm" href="{% url 'core:events' %}">Effacer les filtres</a>{% endif %}
     </div>
     <div class="event-grid">
       {% for event in events.items %}
@@ -62,4 +63,5 @@
       </p>
     {% endif %}
   {% endif %}
+  </div>
 {% endblock %}

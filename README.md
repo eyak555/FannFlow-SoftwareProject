@@ -23,6 +23,65 @@ python manage.py runserver
 - `sponsors_finance/` : Module 5 — sponsors, financements et budgets.
 - `communication_media/` : Module 6 — communication, médias, dossiers de presse et publications.
 
+## Feuille de route IA
+
+L’intégration IA du module Événements & Programme suit cet ordre de développement :
+
+1. **AI Event Architect** — génération intelligente de propositions d’événements à partir des données Event et Activity.
+2. **AI Attendance Predictor** — préparation du jeu de données, entraînement des modèles et comparaison des performances.
+3. **AI Event Vision** — analyse Computer Vision des images et vidéos, avec une gestion dédiée des ressources et du stockage.
+
+### Configuration d’AI Event Architect
+
+AI Event Architect utilise un fournisseur compatible avec l’API de chat OpenAI. Configurez les variables d’environnement suivantes :
+
+```powershell
+$env:FANNFLOW_AI_EVENT_ARCHITECT_API_URL="https://example.test/v1/chat/completions"
+$env:FANNFLOW_AI_EVENT_ARCHITECT_API_KEY="clé-fournisseur"
+$env:FANNFLOW_AI_EVENT_ARCHITECT_MODEL="modele-configure"
+$env:FANNFLOW_AI_EVENT_ARCHITECT_TIMEOUT="30"
+python manage.py runserver
+```
+
+La clé n’est jamais enregistrée dans la base ni affichée dans l’interface. Sans configuration, l’interface explique clairement que le fournisseur IA est indisponible.
+
+Après génération, **Compléter et créer l’événement** ouvre le formulaire Événement prérempli. Renseignez les dates obligatoires puis cliquez sur **Créer l’événement** : il sera enregistré comme un événement normal et visible dans la liste. Si aucune image n’est téléversée, une image est choisie au hasard dans le dossier de sa catégorie et copiée dans `media/events/<categorie>/`. Si ce dossier de thème est vide, l’illustration SVG actuelle de la catégorie reste utilisée.
+
+Déposez vos propres fichiers JPG, JPEG, PNG ou WEBP (5 Mo maximum) dans ces dossiers déjà créés :
+
+- `events_program/static/events_program/images/themes/hackathon/`
+- `events_program/static/events_program/images/themes/music_festival/`
+- `events_program/static/events_program/images/themes/film_festival/`
+- `events_program/static/events_program/images/themes/conference/`
+- `events_program/static/events_program/images/themes/cultural/`
+- `events_program/static/events_program/images/themes/workshop/`
+- `events_program/static/events_program/images/themes/other/`
+
+Les images déjà présentes directement dans `events_program/static/events_program/images/` sont aussi reconnues par leur nom (`hackathon.jpg`, `festival de musique.jpg`, `festival de cinema.jpg`, `conferance.jpg`, `event culturel.jpg`, `atelier.jpg`, `autre.jpg`). Pour ajouter plusieurs images à une catégorie, placez-les plutôt dans le sous-dossier correspondant. Par exemple, une proposition d’atelier de fabrication de tapis traditionnels est classée `workshop`. Les images doivent être libres d’utilisation ou appartenir à votre organisation. Pour transférer l’application en production, incluez les images dans les fichiers statiques déployés.
+
+### AI Attendance Predictor
+
+Installez les dépendances, appliquez les migrations, puis importez un export agrégé :
+
+```powershell
+pip install -r requirements.txt
+python manage.py migrate
+python manage.py import_meetup_stats "C:\chemin\vers\events.csv"
+python manage.py train_attendance_predictor
+```
+
+Le fichier importé doit contenir les colonnes d’événement, date, format distant, présences, RSVP et liste d’attente. La commande accepte aussi le décalage de colonnes produit par l’exporteur Meetup fourni. Elle importe uniquement les statistiques agrégées, jamais les CSV de participants. L’archive fournie contient le code du collecteur mais pas d’export `events.csv` ; elle ne fournit donc pas de données d’entraînement à importer directement. N’exécutez pas le collecteur pour cette intégration : il exige un cookie Meetup et exporte aussi des données personnelles. Le fichier issu d’un autre groupe Meetup peut présenter un biais de domaine et n’est pas nécessairement représentatif des événements culturels tunisiens.
+
+L’entraînement est une commande distincte des requêtes web. Elle compare un modèle Random Forest à une référence basée sur le taux moyen de présence par validation chronologique et enregistre le modèle localement dans `var/ai_models/`. Après tout nouvel import, relancez l’entraînement. Les événements FannFlow terminés ne sont utilisés que si les inscriptions confirmées et des entrées effectivement scannées sont disponibles. Une prédiction n’est présentée qu’avec au moins dix événements d’entraînement exploitables.
+
+Pour tester le parcours sans historique réel, utilisez `python manage.py train_attendance_predictor --synthetic-demo`. La page indiquera explicitement qu’il s’agit d’un modèle de démonstration synthétique ; ses scores ne sont pas des performances réelles. Le projet ne relie pas encore les présences aux activités : une prédiction d’affluence par activité nécessitera une collecte de données dédiée.
+
+## Assistant vocal des visiteurs
+
+Un assistant flottant est disponible sur les pages publiques. Il répond en français, en anglais ou en derja tunisienne à des demandes de recherche par période, catégorie ou lieu, en s’appuyant uniquement sur les événements publiés. Il présente les premiers résultats et un lien vers le catalogue avec les mêmes filtres. Cette première version utilise des règles locales sur les questions ; elle ne nécessite pas de clé API ni de fournisseur d’IA payant et ne répond pas à des questions générales hors du catalogue.
+
+La dictée et la lecture vocale utilisent les fonctions du navigateur. L’accès au microphone demande l’autorisation de la personne et n’est activé qu’après son clic. La prise en charge de la dictée dépend du navigateur ; `ar-TN` et les voix en derja ne sont pas disponibles partout. Le champ texte reste utilisable si la dictée ou la voix arabe n’est pas prise en charge. Selon le navigateur, la reconnaissance vocale peut nécessiter son propre service en ligne.
+
 ## Inscriptions, billets et QR
 
 - La création d’une inscription émet automatiquement un billet associé. Les catégories sont Standard et VIP, et chacune utilise le tarif configuré sur l’événement ; pour un ancien identifiant sans événement associé, le tarif provisoire est de `10,00`.

@@ -1,0 +1,110 @@
+{% extends "core/base.html" %}
+
+{% block content %}
+  <header class="page-header">
+    <div>
+      <p class="eyebrow">{{ module.code }} · Machine Learning</p>
+      <h1>{{ page_title }}</h1>
+      <p class="lede">{{ page_intro }}</p>
+    </div>
+  </header>
+
+  <section class="ff-form" aria-labelledby="predictor-input-title">
+    <div class="form-section__heading">
+      <p class="panel-kicker">Prévision d’affluence</p>
+      <h2 id="predictor-input-title">Choisir l’événement</h2>
+    </div>
+    <form method="post">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      {% for field in form %}
+        <div class="field{% if field.errors %} field--error{% endif %}">
+          <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+          {{ field }}
+          {% if field.help_text %}<p class="hint">{{ field.help_text }}</p>{% endif %}
+          {{ field.errors }}
+        </div>
+      {% endfor %}
+      <p class="hint">Les RSVP correspondent aux inscriptions confirmées. La prévision est plafonnée à la capacité de l’événement.</p>
+      <p class="hint">Les statistiques Meetup fournies sont agrégées au niveau événement (date, distance, RSVP, présence, liste d’attente) ; elles ne comportent ni catégories culturelles, ni durée, ni lieu, ni fréquentation des activités. Leur public d’origine peut différer de celui de FannFlow.</p>
+      <p class="hint">FannFlow n’a pas encore de lien entre les inscriptions et les activités : la popularité par activité ne peut pas être estimée sans données dédiées.</p>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Évaluer et prédire</button>
+        <a class="btn btn-secondary" href="{% url 'events_program:home' %}">Retour au tableau de bord</a>
+      </div>
+    </form>
+  </section>
+
+  {% if prediction %}
+    <section class="event-dash-panel" aria-labelledby="prediction-result-title">
+      {% if prediction.synthetic_demo %}
+        <p class="hint" role="status"><strong>MODE DÉMO :</strong> ce modèle a été entraîné sur des données synthétiques. Ses métriques et prévisions ne décrivent pas les performances réelles.</p>
+      {% endif %}
+      <div class="event-dash-panel__heading">
+        <div>
+          <p class="panel-kicker">Prévision</p>
+          <h2 id="prediction-result-title">{{ prediction.event.title }}</h2>
+        </div>
+        <span class="tag tag--accent">{{ prediction.selected_model }}</span>
+      </div>
+      <dl class="detail-grid">
+        <dt>Présences estimées</dt><dd><strong>{{ prediction.predicted_attendance }}</strong> / {{ prediction.capacity }}</dd>
+        <dt>Absences estimées parmi les confirmés</dt><dd>{{ prediction.predicted_no_shows }}</dd>
+        <dt>Inscriptions confirmées (RSVP)</dt><dd>{{ prediction.rsvps }}</dd>
+        <dt>Taux de présence estimé</dt><dd>{{ prediction.attendance_rate }}%</dd>
+        <dt>Taux d’absence estimé</dt><dd>{{ prediction.no_show_rate }}%</dd>
+        <dt>Taux historique de présence</dt><dd>{{ prediction.show_rate }}%</dd>
+        <dt>Erreur absolue moyenne de validation</dt><dd>±{{ prediction.uncertainty_mae }} personnes (repère, pas intervalle de confiance)</dd>
+        <dt>Événements d’entraînement</dt><dd>{{ prediction.training_events }}</dd>
+        <dt>Événements évalués hors entraînement</dt><dd>{{ prediction.evaluated_events }}</dd>
+        <dt>Dernier entraînement</dt><dd>{{ prediction.trained_at }}</dd>
+      </dl>
+
+      <div class="table-wrap">
+        <table class="ff-table">
+          <caption>Comparaison en validation chronologique (plus faible = meilleur)</caption>
+          <thead><tr><th>Modèle</th><th>Erreur absolue moyenne (MAE)</th><th>RMSE</th><th>R²</th></tr></thead>
+          <tbody>
+            {% for model_name, scores in prediction.metrics.items %}
+              <tr>
+                <th scope="row">{{ model_name }}</th>
+                <td>{{ scores.mae }} personnes</td>
+                <td>{{ scores.rmse }} personnes</td>
+                <td>{{ scores.r2 }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if prediction.feature_importances %}
+        <div class="field">
+          <p><strong>Variables les plus influentes (importance globale du modèle)</strong></p>
+          <ul>
+            {% for row in prediction.feature_importances %}
+              <li>{{ row.feature }} — {{ row.importance }}</li>
+            {% endfor %}
+          </ul>
+          <p class="hint">L’importance décrit l’usage des variables par le modèle, pas une relation causale ni une explication individuelle de cette prédiction.</p>
+        </div>
+      {% else %}
+        <p class="hint">La référence au taux moyen a obtenu le meilleur score de validation ; aucune importance de variables n’est disponible pour cette méthode.</p>
+      {% endif %}
+      <p class="hint">Les métriques proviennent de validations successives sur des événements plus récents que ceux utilisés pour entraîner chaque pli. L’erreur MAE sert de repère de variation, pas d’intervalle de confiance. Cette estimation n’est pas une garantie de présence.</p>
+    </section>
+
+    <section class="event-dash-panel" aria-labelledby="registration-evolution-title">
+      <div class="event-dash-panel__heading">
+        <div>
+          <p class="panel-kicker">Comportement d’inscription</p>
+          <h2 id="registration-evolution-title">Évolution hebdomadaire</h2>
+          <p>Demandes créées pour cet événement, annulations incluses.</p>
+        </div>
+      </div>
+      {% include "core/components/chart.html" with chart_id="predictor-registration-evolution" type="line" data=prediction.registration_evolution label="Inscriptions par semaine" empty="Aucune inscription enregistrée pour cet événement." %}
+    </section>
+  {% endif %}
+{% endblock %}
+
+{% block extra_js %}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+{% endblock %}

@@ -3,12 +3,14 @@ import os
 import tempfile
 from datetime import timedelta
 from decimal import Decimal
-from io import BytesIO
+from io import BytesIO, StringIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import URLError
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.management import call_command
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -16,10 +18,23 @@ from django.utils import timezone
 from PIL import Image
 
 from registration_access.forms import ParticipantRegistrationForm
-from registration_access.models import AccessPoint, Attendance, Registration, Ticket
+from registration_access.models import (
+    AccessPoint,
+    Attendance,
+    Registration,
+    Ticket,
+)
 from resources_operations.models import Venue
 from .forms import ActivityForm, EventForm
-from .models import Activity, Event, Speaker
+from .models import Activity, Event, MeetupTrainingEvent, Speaker
+from .ai_event_architect import AIEventArchitectError, AIEventArchitectService
+from .attendance_predictor import (
+    AttendancePredictorError,
+    TrainingEvent,
+    predict_attendance,
+    train_model,
+)
+from .theme_images import load_theme_image
 
 
 class EventProgramTests(TestCase):
@@ -68,6 +83,287 @@ class EventProgramTests(TestCase):
         image_buffer = BytesIO()
         Image.new("RGB", (4, 3), color=color).save(image_buffer, format="PNG")
         return SimpleUploadedFile(name, image_buffer.getvalue(), content_type="image/png")
+
+    def test_theme_image_loader_selects_an_image_from_category_folder(self):
+        theme_root = Path(self.media_dir.name) / "themes"
+        workshop_folder = theme_root / Event.Category.WORKSHOP
+        workshop_folder.mkdir(parents=True)
+        source_image = self.uploaded_image("carpets.png")
+        (workshop_folder / source_image.name).write_bytes(source_image.read())
+
+        with patch("events_program.theme_images.THEME_IMAGE_ROOT", theme_root):
+            image = load_theme_image(Event.Category.WORKSHOP)
+            invalid_category_image = load_theme_image("../outside")
+
+        self.assertEqual(image.name, "carpets.png")
+        self.assertGreater(image.size, 0)
+        self.assertIsNone(invalid_category_image)
+
+    def test_theme_image_loader_supports_category_named_images_in_static_root(self):
+        theme_root = Path(self.media_dir.name) / "themes"
+        theme_root.mkdir(parents=True)
+        source_image = self.uploaded_image("hackathon.jpg")
+        (theme_root.parent / source_image.name).write_bytes(source_image.read())
+
+        with patch("events_program.theme_images.THEME_IMAGE_ROOT", theme_root):
+            image = load_theme_image(Event.Category.HACKATHON)
+
+        self.assertEqual(image.name, "hackathon.jpg")
+
+    def test_ai_event_architect_parses_and_normalizes_json(self):
+        service = AIEventArchitectService()
+        proposal = service.parse_response(
+            json.dumps(
+                {
+                    "title": "Hackathon IA Tunis",
+                    "description": "Un événement d’innovation.",
+                    "event_type": "atelier",
+                    "category": "hackathon",
+                    "main_theme": "Intelligence artificielle",
+                    "objectives": ["Innover", "Collaborer"],
+                    "target_audience": "Étudiants",
+                    "expected_participants": 500,
+                    "duration_days": 3,
+                    "location": "Tunis",
+                    "capacity": 500,
+                    "activities": [
+                        {
+                            "title": "Ouverture",
+                            "activity_type": "Cérémonie",
+                            "duration_minutes": 60,
+                        }
+                    ],
+                }
+            )
+        )
+        self.assertEqual(proposal["title"], "Hackathon IA Tunis")
+        self.assertEqual(proposal["event_type"], "atelier")
+        self.assertEqual(proposal["category"], "hackathon")
+        self.assertEqual(proposal["objectives"], ["Innover", "Collaborer"])
+        self.assertEqual(proposal["activities"][0]["title"], "Ouverture")
+
+    @patch("events_program.views.AIEventArchitectService.generate")
+    def test_ai_event_architect_generates_and_prefills_event_form(self, generate):
+        generate.return_value = {
+            "title": "Hackathon IA Tunis",
+            "description": "Un programme de trois jours sur l’innovation IA.",
+            "event_type": "atelier",
+            "category": "hackathon",
+            "main_theme": "Intelligence artificielle",
+            "objectives": ["Innover"],
+            "target_audience": "Étudiants",
+            "expected_participants": 500,
+            "duration_days": 3,
+            "location": "Tunis",
+            "capacity": 500,
+            "ticket_price": 25,
+            "activities": [],
+        }
+        response = self.client.post(
+            reverse("events_program:event_architect"),
+            {
+                "idea": (
+                    "Organiser un hackathon IA international de trois jours "
+                    "avec environ 500 participants à Tunis."
+                )
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Hackathon IA Tunis")
+        self.assertContains(response, "Compléter et créer l’événement")
+        generate.assert_called_once()
+
+        create_response = self.client.get(
+            reverse("events_program:entity_create", args=["events"]),
+            {"ai_event_architect": "1"},
+        )
+        form = create_response.context["form"]
+        self.assertEqual(form.initial["title"], "Hackathon IA Tunis")
+        self.assertEqual(form.initial["capacity"], 500)
+        self.assertEqual(form.initial["category"], "hackathon")
+        self.assertTrue(create_response.context["is_ai_event_proposal"])
+
+        event_create_url = (
+            reverse("events_program:entity_create", args=["events"])
+            + "?ai_event_architect=1"
+        )
+        invalid_response = self.client.post(
+            event_create_url,
+            {"title": "Proposition sans dates"},
+        )
+        self.assertEqual(invalid_response.status_code, 200)
+        self.assertTrue(invalid_response.context["is_ai_event_proposal"])
+        self.assertIn("ai_event_architect_proposal", self.client.session)
+
+        with patch(
+            "events_program.views.load_theme_image",
+            return_value=self.uploaded_image("theme.png"),
+        ):
+            saved_response = self.client.post(
+                event_create_url,
+                self.event_form_payload("Hackathon IA Tunis"),
+            )
+
+        self.assertEqual(saved_response.status_code, 302)
+        saved_event = Event.objects.get(title="Hackathon IA Tunis")
+        self.assertTrue(saved_event.image)
+        self.assertIn("events/hackathon/", saved_event.image.name)
+        self.assertNotIn("ai_event_architect_proposal", self.client.session)
+        event_list = self.client.get(
+            reverse("events_program:entity_list", args=["events"])
+        )
+        self.assertContains(event_list, "Hackathon IA Tunis")
+
+    @patch("events_program.views.AIEventArchitectService.generate")
+    def test_ai_event_architect_surfaces_provider_error(self, generate):
+        generate.side_effect = AIEventArchitectError(
+            "Le fournisseur IA n’est pas configuré."
+        )
+        response = self.client.post(
+            reverse("events_program:event_architect"),
+            {"idea": "Créer un festival culturel international à Tunis."},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Le fournisseur IA n’est pas configuré")
+
+    def test_attendance_predictor_trains_saves_and_loads_evaluated_model(self):
+        history = [
+            TrainingEvent(
+                event_date=(self.now - timedelta(days=(12 - index) * 30)).date(),
+                rsvps=40 + index * 5,
+                attendance=round((40 + index * 5) * 0.65) + index % 3,
+                waitlist=index % 4,
+                is_remote=index % 2 == 0,
+            )
+            for index in range(12)
+        ]
+        target = TrainingEvent(
+            event_date=(self.now + timedelta(days=30)).date(),
+            rsvps=120,
+            attendance=0,
+            waitlist=10,
+        )
+
+        model_path = os.path.join(self.media_dir.name, "attendance.joblib")
+        trained = train_model(
+            history,
+            model_path=model_path,
+            synthetic_demo=True,
+        )
+        result = predict_attendance(target, model_path=model_path)
+
+        self.assertIn("Taux moyen de présence", trained["metrics"])
+        self.assertIn("Random Forest", trained["metrics"])
+        self.assertEqual(result["training_events"], 12)
+        self.assertGreater(result["evaluated_events"], 0)
+        self.assertGreaterEqual(result["predicted_attendance"], 0)
+        self.assertLessEqual(result["predicted_attendance"], 130)
+        self.assertTrue(result["synthetic_demo"])
+        self.assertGreaterEqual(result["attendance_rate"], 0)
+        self.assertGreaterEqual(result["no_show_rate"], 0)
+        self.assertIn("r2", result["metrics"]["Random Forest"])
+
+    def test_attendance_predictor_refuses_insufficient_history(self):
+        history = [
+            TrainingEvent(
+                event_date=(self.now - timedelta(days=index)).date(),
+                rsvps=10,
+                attendance=5,
+            )
+            for index in range(9)
+        ]
+
+        with self.assertRaises(AttendancePredictorError):
+            train_model(
+                history,
+                model_path=os.path.join(self.media_dir.name, "insufficient.joblib"),
+            )
+
+    def test_meetup_import_accepts_standard_and_exporter_shifted_rows(self):
+        csv_path = os.path.join(self.media_dir.name, "events.csv")
+        with open(csv_path, "w", encoding="utf-8", newline="") as stream:
+            stream.write(
+                "id,name,date,is_remote,attendance,rsvps,waitlist\n"
+                "meetup-1,Event un,https://example.test/events/1,"
+                "2025-01-02,false,8,10,1\n"
+                "meetup-2,Event deux,2025-01-03,true,6,9,2\n"
+            )
+
+        call_command(
+            "import_meetup_stats",
+            csv_path,
+            stdout=StringIO(),
+        )
+
+        first = MeetupTrainingEvent.objects.get(source_event_id="meetup-1")
+        second = MeetupTrainingEvent.objects.get(source_event_id="meetup-2")
+        self.assertEqual((first.attendance, first.rsvps, first.waitlist), (8, 10, 1))
+        self.assertFalse(first.is_remote)
+        self.assertEqual((second.attendance, second.rsvps, second.waitlist), (6, 9, 2))
+        self.assertTrue(second.is_remote)
+
+    @patch("events_program.views.predict_attendance")
+    def test_attendance_predictor_view_uses_confirmed_registrations(self, predict):
+        predict.return_value = {
+            "predicted_attendance": 1,
+            "predicted_no_shows": 0,
+            "attendance_rate": 100,
+            "no_show_rate": 0,
+            "selected_model": "Taux moyen de présence",
+            "metrics": {},
+            "training_events": 10,
+            "evaluated_events": 6,
+            "show_rate": 70,
+            "uncertainty_mae": 2,
+            "feature_importances": [],
+            "synthetic_demo": False,
+            "trained_at": self.now.isoformat(),
+        }
+        event = self.make_event()
+        Registration.objects.create(
+            user=self.participant,
+            event_id=event.pk,
+            status=Registration.STATUS_CONFIRMED,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+            payment_status=Registration.PAYMENT_PAID,
+        )
+
+        response = self.client.post(
+            reverse("events_program:attendance_predictor"),
+            {
+                "event": event.pk,
+                "is_remote": "false",
+                "waitlist": 0,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["prediction"]["rsvps"], 1)
+        self.assertContains(response, "Présences estimées")
+        self.assertLessEqual(
+            response.context["prediction"]["predicted_attendance"],
+            event.capacity,
+        )
+        target = predict.call_args.args[0]
+        self.assertEqual(target.rsvps, 1)
+        self.assertEqual(target.capacity, event.capacity)
+
+    @override_settings(
+        ATTENDANCE_PREDICTOR_MODEL_PATH="missing-attendance-model.joblib"
+    )
+    def test_attendance_predictor_view_explains_missing_saved_model(self):
+        event = self.make_event()
+        response = self.client.post(
+            reverse("events_program:attendance_predictor"),
+            {
+                "event": event.pk,
+                "is_remote": "false",
+                "waitlist": 0,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Aucun modèle entraîné n’est disponible")
 
     def event_form_payload(self, title="Nouvel événement"):
         start = timezone.localtime(self.now + timedelta(days=4))

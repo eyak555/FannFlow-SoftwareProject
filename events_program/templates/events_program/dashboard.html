@@ -176,6 +176,8 @@
           <div><p class="panel-kicker">Accès rapide</p><h2>Gérer le programme</h2></div>
         </div>
         <div class="event-dash-quick-links">
+          <a href="{% url 'events_program:event_architect' %}"><span aria-hidden="true">✦</span><span><strong>AI Event Architect</strong><small>Générer une proposition d’événement</small></span><b aria-hidden="true">→</b></a>
+          <a href="{% url 'events_program:attendance_predictor' %}"><span aria-hidden="true">◉</span><span><strong>AI Attendance Predictor</strong><small>Estimer présences et absences</small></span><b aria-hidden="true">→</b></a>
           <a href="{% url 'events_program:entity_list' 'events' %}"><span aria-hidden="true">◷</span><span><strong>Événements</strong><small>Dates, statuts et tarifs</small></span><b aria-hidden="true">→</b></a>
           <a href="{% url 'events_program:entity_list' 'activities' %}"><span aria-hidden="true">▦</span><span><strong>Activités</strong><small>Construire le programme</small></span><b aria-hidden="true">→</b></a>
           <a href="{% url 'events_program:entity_list' 'speakers' %}"><span aria-hidden="true">◎</span><span><strong>Intervenants</strong><small>Gérer les profils</small></span><b aria-hidden="true">→</b></a>
