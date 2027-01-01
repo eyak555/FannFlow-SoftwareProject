@@ -240,7 +240,7 @@ def dashboard_data(user):
     """Contexte du tableau de bord, adapté au rôle de l'utilisateur."""
     from users_teams.models import User
 
-    Registration, Ticket, Attendance, AccessPoint = registration_models()
+    Registration, Ticket, Attendance, _ = registration_models()
     is_admin = user.is_administrator
     is_director = user.business_role == User.BusinessRole.DIRECTOR
     sees_finance = is_admin or is_director
@@ -294,17 +294,19 @@ def dashboard_data(user):
     if reg_stats["unpaid"]:
         alerts.append({"tone": "warning", "icon": "credit-card", "title": f"{reg_stats['unpaid']} paiement(s) en attente",
                        "text": "Inscriptions confirmées non réglées.", "url": list_url("registrations", "payment=pending")})
+    # Les portes n'ont plus de capacité propre : l'affluence se compare à celle de l'événement.
     crowded = (
-        AccessPoint.objects.annotate(
-            present=Count("attendances", filter=Q(attendances__check_in__isnull=False, attendances__check_out__isnull=True))
-        )
-        .filter(present__gte=F("capacity") * 0.8)
+        Attendance.objects.filter(check_in__isnull=False, check_out__isnull=True)
+        .values("entry_point__event_id", "entry_point__event__title", "entry_point__event__capacity")
+        .annotate(present=Count("pk"))
+        .filter(present__gte=F("entry_point__event__capacity") * 0.8)
         .order_by("-present")
     )
-    for point in crowded[:3]:
-        alerts.append({"tone": "danger", "icon": "triangle-alert", "title": f"{point.name} : {point.present}/{point.capacity}",
-                       "text": "Point d’accès proche de sa capacité maximale.",
-                       "url": reverse("registration_access:entity_detail", args=["access-points", point.pk])})
+    for row in crowded[:3]:
+        alerts.append({"tone": "danger", "icon": "triangle-alert",
+                       "title": f"{row['entry_point__event__title']} : {row['present']}/{row['entry_point__event__capacity']} sur place",
+                       "text": "Événement proche de sa capacité maximale.",
+                       "url": list_url("attendances", f"event={row['entry_point__event_id']}&state=checked_in")})
     if is_admin:
         inactive = User.objects.filter(status=User.Status.INACTIVE).count()
         if inactive:
@@ -314,14 +316,16 @@ def dashboard_data(user):
 
     # Activité récente : inscriptions, entrées et (admin) nouveaux comptes.
     activities = []
-    for registration in Registration.objects.select_related("user").order_by("-registration_date")[:6]:
+    from registration_access.presentation import attach_events
+
+    for registration in attach_events(Registration.objects.select_related("user").order_by("-registration_date")[:6]):
         activities.append({"icon": "clipboard-list", "when": registration.registration_date,
-                           "text": f"{registration.user.get_full_name()} s’est inscrit·e à l’événement {registration.event_id}",
+                           "text": f"{registration.participant_name} s’est inscrit·e à {registration.event_title}",
                            "meta": registration.get_status_display(),
                            "url": reverse("registration_access:entity_detail", args=["registrations", registration.pk])})
-    for attendance in Attendance.objects.filter(check_in__isnull=False).select_related("ticket", "access_point").order_by("-check_in")[:6]:
+    for attendance in Attendance.objects.filter(check_in__isnull=False).select_related("ticket", "entry_point").order_by("-check_in")[:6]:
         activities.append({"icon": "scan-line", "when": attendance.check_in,
-                           "text": f"Entrée du billet {attendance.ticket.code} — {attendance.access_point.name}",
+                           "text": f"Entrée du billet {attendance.ticket.code} — {attendance.entry_point.name}",
                            "meta": "Sortie enregistrée" if attendance.check_out else "Sur site",
                            "url": reverse("registration_access:entity_detail", args=["attendances", attendance.pk])})
     if is_admin:

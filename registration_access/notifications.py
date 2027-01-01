@@ -9,14 +9,15 @@ from .models import Registration, Ticket
 from .ticket_documents import build_ticket_pdf
 
 
-def send_ticket_confirmation_email(registration_id):
-    registration = Registration.objects.select_related("user").get(pk=registration_id)
+def send_ticket_confirmation_email(*registration_ids):
+    """Un seul e-mail, même pour un groupe : un PDF joint par billet."""
+    registration = Registration.objects.select_related("user").get(pk=registration_ids[0])
     if not registration.user.email:
         raise ValueError("Le participant n’a pas d’adresse e-mail.")
 
     tickets = list(
         Ticket.objects.filter(
-            registration=registration,
+            registration_id__in=registration_ids,
             status=Ticket.STATUS_AVAILABLE,
         ).select_related("registration", "registration__user")
     )
@@ -25,13 +26,19 @@ def send_ticket_confirmation_email(registration_id):
 
     event = Event.objects.filter(pk=registration.event_id).first()
     event_title = event.title if event else f"Événement {registration.event_id}"
+    is_group = len(tickets) > 1
     message = EmailMessage(
-        subject=f"Votre billet pour {event_title}",
+        subject=f"{'Vos billets' if is_group else 'Votre billet'} pour {event_title}",
         body=(
             f"Bonjour {registration.user.get_full_name() or registration.user.email},\n\n"
             f"Votre inscription à « {event_title} » est confirmée. "
-            "Vous trouverez votre billet PDF en pièce jointe. "
-            "Présentez son code QR à l’entrée de l’événement."
+            + (
+                f"Vous trouverez les {len(tickets)} billets PDF en pièces jointes. "
+                if is_group
+                else "Vous trouverez votre billet PDF en pièce jointe. "
+            )
+            + "Le jour J, ouvrez votre billet en direct dans FannFlow pour entrer plus vite. "
+            "Sans connexion, présentez le PDF avec une pièce d’identité au même nom."
         ),
         from_email=settings.DEFAULT_FROM_EMAIL,
         to=[registration.user.email],

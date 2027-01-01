@@ -1,0 +1,24 @@
+{% extends "registration_access/base_module.html" %}
+
+{% block content %}
+<section class="ra-form">
+  <header class="ra-form__aside">
+    <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+    <span class="ra-form__icon" aria-hidden="true"><i data-lucide="log-out" aria-hidden="true"></i></span>
+    <p class="eyebrow">Contrôle des billets</p>
+    <h1>Enregistrer une sortie</h1>
+    <p>{{ attendance.ticket.registration.participant_name }}</p>
+    <ul class="ra-tips">
+      <li><i data-lucide="ticket" aria-hidden="true"></i> <span>Billet {{ attendance.ticket.code }}</span></li>
+      <li><i data-lucide="log-in" aria-hidden="true"></i> <span>Entrée par {{ attendance.entry_point.name }} à {{ attendance.check_in|date:"H:i" }}</span></li>
+      <li><i data-lucide="timer" aria-hidden="true"></i> <span>Sur place depuis {{ duration }}</span></li>
+    </ul>
+  </header>
+  <form class="ff-form app-form" method="post" novalidate>
+    {% csrf_token %}
+    {% include "registration_access/components/form_fields.html" %}
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Valider la sortie</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}">Annuler</a></div>
+    <p class="ra-form__alt"><a class="ra-link" href="{% url 'registration_access:attendance_check_in' %}">Ou scanner le billet à la porte connectée <i data-lucide="arrow-right" aria-hidden="true"></i></a></p>
+  </form>
+</section>
+{% endblock %}

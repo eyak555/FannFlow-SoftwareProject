@@ -1,0 +1,107 @@
+{% extends "registration_access/base_module.html" %}
+{% load static %}
+
+{% block title %}Assistant d’inscription — FannFlow{% endblock %}
+
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'registration_access/css/assistant.css' %}">
+  {{ block.super }}
+{% endblock %}
+
+{% block content %}
+<section class="assistant-page" aria-labelledby="assistant-title">
+  <header class="assistant-hero">
+    <div class="assistant-hero__copy">
+      <p class="eyebrow eyebrow--pill"><i data-lucide="sparkles" aria-hidden="true"></i> Aide aux participants</p>
+      <h1 id="assistant-title">Un coup de main pour votre inscription&nbsp;?</h1>
+      <p>Obtenez une explication claire sur les inscriptions, les paiements, les billets et la liste d’attente.</p>
+    </div>
+    <div class="assistant-hero__status">
+      <span class="assistant-status__indicator{% if not assistant_ai_enabled %} assistant-status__indicator--off{% endif %}" aria-hidden="true"></span>
+      <span>
+        <strong>{% if assistant_ai_enabled %}OpenRouter prêt{% else %}Configuration requise{% endif %}</strong>
+        <small>{% if assistant_ai_enabled %}Assistant IA hébergé actif{% else %}Clé API et modèle gratuit requis{% endif %}</small>
+      </span>
+    </div>
+    <div class="assistant-hero__art" aria-hidden="true">
+      <span class="assistant-orbit assistant-orbit--one"></span>
+      <span class="assistant-orbit assistant-orbit--two"></span>
+      <span class="assistant-hero__icon"><i data-lucide="messages-square"></i></span>
+      <span class="assistant-hero__spark"><i data-lucide="sparkles"></i></span>
+    </div>
+  </header>
+
+  <div class="assistant-layout">
+    <section class="assistant-panel" aria-labelledby="assistant-form-title">
+      <div class="assistant-panel__heading">
+        <span class="assistant-panel__icon"><i data-lucide="message-circle-question" aria-hidden="true"></i></span>
+        <div>
+          <p class="eyebrow">Réponse guidée</p>
+          <h2 id="assistant-form-title">Quel est votre sujet&nbsp;?</h2>
+        </div>
+      </div>
+      <p class="assistant-panel__intro">Choisissez une question pour afficher une réponse adaptée.</p>
+
+      <form class="assistant-form" method="post">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <div class="assistant-form__field">
+          {{ form.topic.label_tag }}
+          {{ form.topic }}
+          {{ form.topic.errors }}
+        </div>
+        <button class="btn btn-primary btn-lg assistant-submit" type="submit">
+          <i data-lucide="send" aria-hidden="true"></i>
+          Obtenir une réponse
+        </button>
+      </form>
+
+      {% if answer %}
+        <section class="assistant-answer" aria-labelledby="assistant-answer-title" aria-live="polite">
+          <div class="assistant-answer__heading">
+            <span class="assistant-answer__check"><i data-lucide="check" aria-hidden="true"></i></span>
+            <div>
+              <p class="eyebrow">Votre réponse</p>
+              <h2 id="assistant-answer-title">Voici les informations utiles</h2>
+            </div>
+          </div>
+          <p>{{ answer }}</p>
+        </section>
+      {% endif %}
+    </section>
+
+    <aside class="assistant-aside" aria-label="Informations sur l’assistant">
+      <section class="assistant-topics">
+        <p class="eyebrow">Je peux vous expliquer</p>
+        <ul>
+          <li><i data-lucide="clipboard-check" aria-hidden="true"></i><span>Les étapes d’inscription</span></li>
+          <li><i data-lucide="clock-3" aria-hidden="true"></i><span>Les statuts en attente</span></li>
+          <li><i data-lucide="credit-card" aria-hidden="true"></i><span>Le paiement de test</span></li>
+          <li><i data-lucide="ticket" aria-hidden="true"></i><span>Les billets et QR codes</span></li>
+          <li><i data-lucide="users-round" aria-hidden="true"></i><span>La liste d’attente</span></li>
+        </ul>
+      </section>
+
+      <section class="assistant-privacy">
+        <i data-lucide="shield-check" aria-hidden="true"></i>
+        <div>
+          <h2>Vos données restent privées</h2>
+          <p>L’assistant ne consulte pas votre compte et ne vérifie pas vos paiements. N’envoyez aucun mot de passe, code billet ou renseignement bancaire.</p>
+        </div>
+      </section>
+
+      {% if not assistant_ai_enabled %}
+        <p class="assistant-mode-note"><i data-lucide="info" aria-hidden="true"></i> <span>L’assistance locale est désactivée. Configurez votre clé OpenRouter et un modèle se terminant par <code>:free</code> pour utiliser l’IA.</span></p>
+      {% endif %}
+    </aside>
+  </div>
+
+  <footer class="assistant-footer">
+    <span>Besoin de vérifier votre dossier&nbsp;?</span>
+    <a class="btn btn-secondary" href="{% url 'registration_access:my_registrations' %}">
+      <i data-lucide="arrow-up-right" aria-hidden="true"></i>
+      Consulter mes inscriptions
+    </a>
+  </footer>
+</section>
+{% endblock %}

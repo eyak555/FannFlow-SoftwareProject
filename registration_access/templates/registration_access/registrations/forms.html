@@ -1,13 +1,18 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
-  <p class="eyebrow">Gestion des inscriptions</p>
-  <h1>{% if object %}Modifier l’inscription{% else %}Nouvelle inscription{% endif %}</h1>
-  <p class="page-intro">{% if object %}Marquer le paiement comme reçu confirme automatiquement l’inscription et active le billet.{% else %}Renseignez les informations de l’inscription à ajouter.{% endif %} Le paiement est validé manuellement dans ce prototype ; la passerelle en ligne sera intégrée au Sprint 2.</p>
+<section class="ra-form">
+  <header class="ra-form__aside">
+    <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+    <span class="ra-form__icon" aria-hidden="true"><i data-lucide="clipboard-list" aria-hidden="true"></i></span>
+    <p class="eyebrow">Gestion des inscriptions</p>
+    <h1>{% if object %}Modifier l’inscription{% else %}Nouvelle inscription{% endif %}</h1>
+    <p>{% if object %}{{ object.participant_name }}{% else %}Inscrivez un participant à la place de son compte.{% endif %}</p>
+    <ul class="ra-tips"><li><i data-lucide="check" aria-hidden="true"></i> <span>Marquer le paiement comme reçu confirme l’inscription et active le billet.</span></li><li><i data-lucide="check" aria-hidden="true"></i> <span>« Sans paiement » est réservé aux billets gratuits.</span></li><li><i data-lucide="check" aria-hidden="true"></i> <span>Pour un groupe, indiquez le nom de l’invité : il apparaîtra sur le billet.</span></li></ul>
+  </header>
   <form class="ff-form app-form" method="post" novalidate>
     {% csrf_token %}
-    {{ form.as_p }}
+    {% include "registration_access/components/form_fields.html" %}
     <div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'registrations' %}">Annuler</a></div>
   </form>
 </section>

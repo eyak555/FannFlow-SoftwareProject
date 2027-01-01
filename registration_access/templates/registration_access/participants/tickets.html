@@ -1,46 +1,56 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<header class="page-header registration-heading">
-  <div>
-    <p class="eyebrow">Espace participant</p>
-    <h1>Mes billets</h1>
-    <p class="lede">Seuls les billets associés à votre compte sont affichés. Pour un billet payant, son tarif doit d’abord être renseigné par l’administration.</p>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Espace participant</p>
+      <h1>Mes billets</h1>
+      <p class="ra-head__lede">{% if selected_group %}Billets du groupe {{ selected_group }}.{% else %}Ouvrez un billet pour afficher son code en direct à l’entrée.{% endif %}</p>
+    </div>
+    <div class="ra-head__actions">{% if selected_group %}<a class="btn btn-outline-light" href="{% url 'registration_access:my_tickets' %}">Voir tous mes billets</a>{% endif %}<a class="btn btn-accent" href="{% url 'registration_access:registration_request' %}?groupe=1"><i data-lucide="users" aria-hidden="true"></i> Inscrire un groupe</a></div>
   </div>
 </header>
 
-<section class="registration-table-panel" aria-label="Mes billets">
-  <div class="registration-table-heading">
-    <div><h2>Billets attribués</h2><p>{{ page_obj.paginator.count }} résultat{{ page_obj.paginator.count|pluralize:"s" }}</p></div>
-  </div>
-  <div class="table-wrap registration-table-wrap">
-    <table class="data-table registration-table">
-      <thead><tr><th scope="col">Code</th><th scope="col">Événement</th><th scope="col">Catégorie</th><th scope="col">Prix</th><th scope="col">État</th><th scope="col">Action</th></tr></thead>
-      <tbody>
-        {% for ticket in tickets %}
-          <tr>
-            <td><span class="ticket-code">{{ ticket.code }}</span></td>
-            <td>Événement {{ ticket.registration.event_id }}</td>
-            <td>{{ ticket.get_category_display }}</td>
-            <td>{{ ticket.price }} DT</td>
-            <td>{{ ticket.get_status_display }}</td>
-            <td>
-              <div class="table-actions">
-                <a class="table-action table-action--view" href="{% url 'registration_access:my_ticket_detail' ticket.pk %}">Détails</a>
-                {% if ticket.status == "pending" and ticket.registration.payment_status == "pending" %}
-                  {% if ticket.registration.status == "pending" or ticket.registration.status == "offered" %}
-                    <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' ticket.registration.pk %}">{% if ticket.registration.status == "offered" %}Accepter la place{% elif ticket.price > 0 %}Payer{% else %}Confirmer{% endif %}</a>
-                  {% endif %}
-                {% endif %}
-              </div>
-            </td>
-          </tr>
-        {% empty %}
-          <tr><td class="empty-cell" colspan="6"><div class="registration-empty"><span aria-hidden="true">◇</span><h2>Aucun billet</h2><p>Un billet apparaîtra ici après votre inscription à un événement.</p><a class="text-link" href="{% url 'registration_access:registration_request' %}">M’inscrire</a></div></td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+{% for group in groups_to_pay %}
+<section class="group-pay" aria-label="Paiement du groupe {{ group.registration__group_name }}">
+  <i data-lucide="users" aria-hidden="true"></i>
+  <div><strong>{{ group.registration__group_name }}</strong><span>{{ group.count }} billets à payer. Réglez tout en une fois, ou chaque billet séparément ci-dessous.</span></div>
+  <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' group.first %}?groupe=1">Payer tout le groupe · {{ group.total }} DT</a>
+</section>
+{% endfor %}
+
+{% if tickets %}
+<section class="ticket-wall" aria-label="Mes billets">
+  {% for ticket in tickets %}
+    {% with registration=ticket.registration %}
+    <article class="mini-pass{% if ticket.category == 'vip' %} mini-pass--vip{% endif %} mini-pass--{{ ticket.status }}">
+      <a class="mini-pass__link" href="{% url 'registration_access:my_ticket_detail' ticket.pk %}">
+        <span class="mini-pass__head">
+          <span class="mini-pass__category">{{ ticket.get_category_display }}</span>
+          <span class="mini-pass__status">{{ ticket.get_status_display }}</span>
+        </span>
+        <strong class="mini-pass__title">{% if ticket.event %}{{ ticket.event.title }}{% else %}Événement {{ registration.event_id }}{% endif %}</strong>
+        <span class="mini-pass__name">{{ registration.participant_name }}</span>
+        <span class="mini-pass__foot">
+          <span>{% if ticket.event %}{{ ticket.event.start_date|date:"j M Y, H:i" }}{% endif %}</span>
+          <span class="mini-pass__code">{{ ticket.code }}</span>
+        </span>
+      </a>
+      {% if ticket.status == "pending" and registration.payment_status == "pending" %}
+        {% if registration.status == "pending" or registration.status == "offered" %}
+          <a class="btn btn-primary mini-pass__action" href="{% url 'registration_access:registration_confirm' registration.pk %}">{% if registration.status == "offered" %}Accepter la place{% elif ticket.price > 0 %}Payer {{ ticket.price }} DT{% else %}Confirmer{% endif %}</a>
+        {% endif %}
+      {% endif %}
+    </article>
+    {% endwith %}
+  {% endfor %}
 </section>
 {% include "core/components/pagination.html" %}
+{% else %}
+<section class="page-card">
+  <div class="registration-empty"><span aria-hidden="true"><i data-lucide="ticket" aria-hidden="true"></i></span><h2>Aucun billet</h2><p>Un billet apparaîtra ici après votre inscription à un événement.</p><a class="text-link" href="{% url 'registration_access:registration_request' %}">M’inscrire</a></div>
+</section>
+{% endif %}
 {% endblock %}

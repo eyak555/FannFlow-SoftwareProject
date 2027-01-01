@@ -1,0 +1,26 @@
+{% extends "registration_access/base_module.html" %}
+
+{% block content %}
+<section class="ra-notice ra-notice--{% if attempt.status == 'paid' %}success{% elif attempt.status == 'pending' or attempt.status == 'review' %}wait{% else %}danger{% endif %}">
+  <span class="ra-notice__icon" aria-hidden="true">{% if attempt.status == "paid" %}<i data-lucide="check" aria-hidden="true"></i>{% elif attempt.status == "pending" or attempt.status == "review" %}<i data-lucide="hourglass" aria-hidden="true"></i>{% else %}<i data-lucide="x" aria-hidden="true"></i>{% endif %}</span>
+  <p class="eyebrow">Paiement Stripe</p>
+  {% if verification_error %}<p class="ra-notice__note" role="alert">{{ verification_error }}</p>{% endif %}
+  {% if attempt.status == "paid" %}
+    <h1>C’est payé, à bientôt&nbsp;!</h1>
+    <p>{% if group_count %}Le paiement du groupe {{ group_name }} est confirmé. Les {{ group_count }} billets sont prêts.{% else %}Le paiement est confirmé. Votre billet est prêt dans votre espace.{% endif %}</p>
+  {% elif attempt.status == "review" %}
+    <h1>Paiement en vérification</h1>
+    <p>Le paiement nécessite une vérification par l’équipe. Votre billet ne sera pas activé avant cette vérification.</p>
+  {% elif attempt.status == "pending" %}
+    <h1>Encore un instant</h1>
+    <p>Stripe n’a pas encore confirmé le paiement. Votre billet reste en attente de confirmation sécurisée.</p>
+  {% else %}
+    <h1>Paiement non confirmé</h1>
+    <p>Le paiement n’a pas été confirmé. Vous pouvez reprendre le paiement depuis votre inscription.</p>
+  {% endif %}
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{% url 'registration_access:my_tickets' %}{% if group_count %}?groupe={{ group_name|urlencode }}{% endif %}">Voir mes billets</a>
+    <a class="btn btn-secondary" href="{% url 'registration_access:my_registrations' %}">Mes inscriptions</a>
+  </div>
+</section>
+{% endblock %}

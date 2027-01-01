@@ -7,13 +7,26 @@ from django.utils import timezone
 import base64
 import csv
 import io
+import json
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import Mock, patch
 
 from events_program.models import Event
+from resources_operations.models import Venue
 
-from .models import AccessPoint, Attendance, Registration, Ticket
-from .services import process_expired_waitlist_offers
+from .models import (
+    AccessPoint,
+    Attendance,
+    PaymentAttempt,
+    Registration,
+    StripeWebhookEvent,
+    Ticket,
+    TicketScanAttempt,
+)
+from .risk_detection import record_ticket_scan_attempt
+from .services import check_in_ticket, process_expired_waitlist_offers
+from .stripe_payments import convert_tnd_to_usd, process_stripe_webhook_event
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
@@ -49,11 +62,10 @@ class RegistrationAccessCrudTests(TestCase):
             event_id=12,
             name="Entrée principale",
             location="Hall Nord",
-            capacity=250,
         )
         self.attendance = Attendance.objects.create(
             ticket=self.ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
         )
 
     def make_event(
@@ -87,6 +99,8 @@ class RegistrationAccessCrudTests(TestCase):
             "registration_access/home.html",
         )
         self.assertContains(response, "Tableau de bord")
+        self.assertContains(response, "Centre de vigilance")
+        self.assertContains(response, "Consulter les signalements")
         self.assertContains(response, "Inscriptions")
         self.assertContains(response, "Points d’accès")
 
@@ -194,8 +208,14 @@ class RegistrationAccessCrudTests(TestCase):
                 self.assertEqual(self.client.get(list_url).status_code, 200)
                 detail_response = self.client.get(detail_url)
                 self.assertEqual(detail_response.status_code, 200)
-                self.assertContains(detail_response, "detail-grid")
-                self.assertContains(detail_response, "detail-item")
+                self.assertContains(
+                    detail_response,
+                    "data-live-ticket" if entity == "tickets" else "detail-grid",
+                )
+                self.assertContains(
+                    detail_response,
+                    "pass__fact" if entity == "tickets" else "detail-item",
+                )
 
     def test_registration_search_status_and_payment_filters(self):
         confirmed = Registration.objects.create(
@@ -304,7 +324,7 @@ class RegistrationAccessCrudTests(TestCase):
     def test_attendance_csv_export_uses_search_and_state_filters(self):
         checked_in = Attendance.objects.create(
             ticket=self.ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
             check_in=timezone.now(),
         )
         response = self.client.get(
@@ -317,8 +337,8 @@ class RegistrationAccessCrudTests(TestCase):
         self.assertIn('filename="presences.csv"', response["Content-Disposition"])
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1][0], checked_in.ticket.code)
-        self.assertEqual(rows[1][4], "Entrée principale")
-        self.assertEqual(rows[1][8], "Sur place")
+        self.assertEqual(rows[1][5], "Entrée principale")
+        self.assertEqual(rows[1][11], "Sur place")
 
     def test_ticket_list_search_and_filters(self):
         used_ticket = Ticket.objects.create(
@@ -343,7 +363,7 @@ class RegistrationAccessCrudTests(TestCase):
     def test_attendance_list_search_and_state_filter(self):
         checked_in = Attendance.objects.create(
             ticket=self.ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
             check_in=timezone.now(),
         )
         response = self.client.get(
@@ -358,11 +378,52 @@ class RegistrationAccessCrudTests(TestCase):
             "?q=Entr%C3%A9e+principale&amp;state=checked_in&amp;export=csv",
         )
 
+    def test_attendance_list_filters_by_event_and_updates_event_counts(self):
+        self.attendance.check_in = timezone.now()
+        self.attendance.save(update_fields=("check_in",))
+        other_event = self.make_event(pk=13, title="Autre festival")
+        other_registration = Registration.objects.create(
+            user=self.user,
+            event_id=other_event.pk,
+            status=Registration.STATUS_CONFIRMED,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+            payment_status=Registration.PAYMENT_PAID,
+        )
+        other_ticket = Ticket.objects.create(
+            registration=other_registration,
+            price="10.00",
+            status=Ticket.STATUS_USED,
+        )
+        other_point = AccessPoint.objects.create(
+            event=other_event,
+            name="Entrée secondaire",
+            location="Porte B",
+        )
+        Attendance.objects.create(
+            ticket=other_ticket,
+            entry_point=other_point,
+            check_in=timezone.now(),
+        )
+
+        response = self.client.get(
+            reverse("registration_access:entity_list", args=["attendances"]),
+            {"event": self.event.pk},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            list(response.context["attendances"]),
+            [self.attendance],
+        )
+        self.assertEqual(response.context["attendance_stats"]["total"], 1)
+        self.assertEqual(response.context["attendance_stats"]["on_site"], 1)
+        self.assertContains(response, "Festival FannFlow")
+
     def test_attendance_report_summarizes_entries_exits_and_current_occupancy(self):
         now = timezone.now()
         Attendance.objects.create(
             ticket=self.ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
             check_in=now,
         )
         exited_ticket = Ticket.objects.create(
@@ -372,7 +433,8 @@ class RegistrationAccessCrudTests(TestCase):
         )
         Attendance.objects.create(
             ticket=exited_ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
+            exit_point=self.access_point,
             check_in=now - timedelta(hours=1),
             check_out=now,
         )
@@ -671,7 +733,7 @@ class RegistrationAccessCrudTests(TestCase):
         self.client.force_login(other_user)
         self.assertEqual(self.client.get(pdf_url).status_code, 404)
 
-    def test_access_point_list_search_and_capacity_summary(self):
+    def test_access_point_list_search_and_direction_summary(self):
         response = self.client.get(
             reverse("registration_access:entity_list", args=["access-points"]),
             {"q": "Hall Nord"},
@@ -680,13 +742,39 @@ class RegistrationAccessCrudTests(TestCase):
         self.assertEqual(list(response.context["access_points"]), [self.access_point])
         self.assertContains(response, "Festival FannFlow")
         self.assertEqual(response.context["access_point_stats"]["total"], 1)
-        self.assertEqual(response.context["access_point_stats"]["capacity"], 250)
+        self.assertEqual(response.context["access_point_stats"]["entry_only"], 0)
 
         form_response = self.client.get(
             reverse("registration_access:entity_create", args=["access-points"])
         )
-        self.assertContains(form_response, '<select name="event_id"')
+        self.assertContains(form_response, '<select name="event"')
         self.assertContains(form_response, "Festival FannFlow")
+        self.assertContains(form_response, "Lieu de l’événement")
+        self.assertContains(form_response, 'data-site-location="Tunis"')
+
+    def test_access_point_inherits_venue_location_from_its_event(self):
+        venue = Venue.objects.create(
+            name="Théâtre municipal",
+            address="12 avenue Habib Bourguiba",
+            city="Tunis",
+        )
+        self.event.venue = venue
+        self.event.save(update_fields=("venue",))
+
+        self.assertEqual(
+            self.access_point.site_location,
+            "Théâtre municipal — 12 avenue Habib Bourguiba, Tunis",
+        )
+        detail_response = self.client.get(
+            reverse(
+                "registration_access:entity_detail",
+                args=("access-points", self.access_point.pk),
+            )
+        )
+        self.assertContains(
+            detail_response,
+            "Théâtre municipal — 12 avenue Habib Bourguiba, Tunis",
+        )
 
     def test_entity_lists_paginate_and_keep_search_filters(self):
         for entity in ("registrations", "tickets", "attendances", "access-points"):
@@ -961,7 +1049,8 @@ class RegistrationAccessCrudTests(TestCase):
                 "attendances",
                 {
                     "ticket": attendance_ticket.pk,
-                    "access_point": self.access_point.pk,
+                    "entry_point": self.access_point.pk,
+                    "exit_point": "",
                     "check_in": "",
                     "check_out": "",
                 },
@@ -973,10 +1062,10 @@ class RegistrationAccessCrudTests(TestCase):
             (
                 "access-points",
                 {
-                    "event_id": 12,
+                    "event": 12,
                     "name": "Entrée secondaire",
                     "location": "Hall Sud",
-                    "capacity": 100,
+                    "direction": AccessPoint.DIRECTION_ENTRY,
                 },
                 AccessPoint,
                 "name",
@@ -1084,7 +1173,7 @@ class RegistrationAccessCrudTests(TestCase):
         form_response = self.client.get(
             reverse("registration_access:registration_request")
         )
-        self.assertContains(form_response, "Le paiement en ligne n’est pas encore intégré")
+        self.assertContains(form_response, "Stripe Checkout en mode test")
         self.assertContains(form_response, "Standard")
         self.assertContains(form_response, "VIP")
 
@@ -1144,7 +1233,7 @@ class RegistrationAccessCrudTests(TestCase):
         response = self.client.get(reverse("registration_access:my_registrations"))
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "Événement 73")
-        self.assertContains(response, "Événement 12")
+        self.assertContains(response, "Festival FannFlow")
         self.assertEqual(response.context["paginator"].count, 1)
 
         response = self.client.get(reverse("registration_access:my_tickets"))
@@ -1231,7 +1320,22 @@ class RegistrationAccessCrudTests(TestCase):
         )
         self.assertContains(response, "data:image/svg+xml;base64,")
 
-    def test_participant_simulates_payment_for_a_paid_ticket_without_real_charge(self):
+    @override_settings(
+        STRIPE_SECRET_KEY="sk_test_example",
+        STRIPE_CURRENCY="usd",
+        TND_TO_USD_RATE="0.32",
+    )
+    @patch(
+        "registration_access.stripe_payments.stripe.checkout.Session.create",
+        return_value=Mock(
+            id="cs_test_123",
+            url="https://checkout.stripe.test/session",
+        ),
+    )
+    def test_participant_starts_stripe_test_checkout_without_marking_payment_paid(
+        self,
+        create_session,
+    ):
         registration = Registration.objects.create(
             user=self.user,
             event_id=76,
@@ -1263,39 +1367,91 @@ class RegistrationAccessCrudTests(TestCase):
             args=[registration.pk],
         )
         response = self.client.get(checkout_url)
-        self.assertContains(response, "Nom du titulaire")
-        self.assertContains(response, "Numéro de carte")
-        self.assertContains(response, "Date d’expiration")
-        self.assertContains(response, "Cryptogramme visuel (CVV)")
-        self.assertContains(response, "leur contenu n’est ni transmis ni enregistré")
-        self.assertContains(response, 'autocomplete="off"')
-        self.assertNotContains(response, 'name="card-number"')
-        self.assertNotContains(response, 'name="card-security-code"')
-        self.assertNotContains(response, "Je confirme le paiement de test")
+        self.assertContains(response, "Stripe Checkout en mode test")
+        self.assertContains(response, "Continuer vers Stripe Checkout")
+        self.assertContains(response, "8,00 USD")
+        self.assertContains(response, "1 DT = 0,32 USD")
+        self.assertNotContains(response, "Numéro de carte")
+        self.assertNotContains(response, "Cryptogramme visuel")
         self.assertEqual(set(response.context["form"].fields), set())
 
-        response = self.client.post(
-            checkout_url,
-            {
-                "card-number": "anything",
-                "card-expiration": "any date",
-                "card-security-code": "anything",
-            },
-            follow=True,
+        response = self.client.post(checkout_url)
+        self.assertRedirects(
+            response,
+            "https://checkout.stripe.test/session",
+            fetch_redirect_response=False,
         )
-        self.assertContains(response, "Votre paiement de test est confirmé.")
+        create_session.assert_called_once()
+        line_item = create_session.call_args.kwargs["line_items"][0]
+        self.assertEqual(line_item["price_data"]["currency"], "usd")
+        self.assertEqual(line_item["price_data"]["unit_amount"], 800)
+        self.assertIn("25.00 TND", line_item["price_data"]["product_data"]["description"])
+
+        with patch(
+            "registration_access.stripe_payments.stripe.checkout.Session.retrieve",
+            return_value=Mock(
+                status="open",
+                url="https://checkout.stripe.test/session",
+            ),
+        ) as retrieve_session:
+            repeated_response = self.client.post(checkout_url)
+        self.assertRedirects(
+            repeated_response,
+            "https://checkout.stripe.test/session",
+            fetch_redirect_response=False,
+        )
+        retrieve_session.assert_called_once_with("cs_test_123")
+        self.assertEqual(PaymentAttempt.objects.filter(registration=registration).count(), 1)
+        create_session.assert_called_once()
+
+        registration.refresh_from_db()
+        ticket.refresh_from_db()
+        self.assertEqual(registration.status, Registration.STATUS_PENDING)
+        self.assertEqual(registration.payment_status, Registration.PAYMENT_PENDING)
+        self.assertEqual(ticket.status, Ticket.STATUS_PENDING)
+        attempt = PaymentAttempt.objects.get(registration=registration)
+        self.assertEqual(attempt.checkout_session_id, "cs_test_123")
+        self.assertEqual(attempt.amount, Decimal("25.00"))
+        self.assertEqual(attempt.currency, "tnd")
+        self.assertEqual(attempt.charge_amount, Decimal("8.00"))
+        self.assertEqual(attempt.charge_currency, "usd")
+        self.assertEqual(attempt.exchange_rate, Decimal("0.32000000"))
+
+        registration_list = self.client.get(
+            reverse("registration_access:my_registrations")
+        )
+        self.assertContains(registration_list, "Payer")
+        self.assertContains(registration_list, "Annuler l’inscription")
+
+        completed_session_data = {
+            "id": "cs_test_123",
+            "mode": "payment",
+            "metadata": {
+                "payment_attempt_id": str(
+                    PaymentAttempt.objects.get(registration=registration).pk
+                )
+            },
+            "status": "complete",
+            "payment_status": "paid",
+            "livemode": False,
+            "amount_total": 800,
+            "currency": "usd",
+            "payment_intent": "pi_test_123",
+        }
+        completed_session = Mock(status="complete", payment_status="paid")
+        completed_session.get.side_effect = completed_session_data.get
+        with patch(
+            "registration_access.stripe_payments.stripe.checkout.Session.retrieve",
+            return_value=completed_session,
+        ):
+            response = self.client.post(checkout_url)
+
+        self.assertRedirects(response, reverse("registration_access:my_tickets"))
         registration.refresh_from_db()
         ticket.refresh_from_db()
         self.assertEqual(registration.status, Registration.STATUS_CONFIRMED)
         self.assertEqual(registration.payment_status, Registration.PAYMENT_PAID)
         self.assertEqual(ticket.status, Ticket.STATUS_AVAILABLE)
-
-        registration_list = self.client.get(
-            reverse("registration_access:my_registrations")
-        )
-        self.assertContains(registration_list, "Payée")
-        self.assertNotContains(registration_list, "Annuler l’inscription")
-        self.assertNotContains(registration_list, "Payer")
 
     def test_participant_can_cancel_only_their_pending_request(self):
         event = self.make_event()
@@ -1324,19 +1480,32 @@ class RegistrationAccessCrudTests(TestCase):
     def test_attendance_rejects_checkout_before_checkin(self):
         attendance = Attendance(
             ticket=self.ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
             check_in=timezone.now(),
             check_out=timezone.now() - timedelta(hours=1),
         )
         with self.assertRaisesMessage(ValidationError, "sortie"):
             attendance.full_clean()
 
-    def test_check_in_and_check_out_validate_ticket_and_access_point(self):
+    def test_check_in_and_check_out_validate_ticket_and_access_points(self):
+        exit_point = AccessPoint.objects.create(
+            event_id=12,
+            name="Sortie Sud",
+            location="Hall Sud",
+            direction=AccessPoint.DIRECTION_EXIT,
+        )
+        form_response = self.client.get(
+            reverse("registration_access:attendance_check_in")
+        )
+        self.assertContains(form_response, 'data-access-event-select="true"')
+        self.assertContains(form_response, f'data-event-id="{self.event.pk}"')
         response = self.client.post(
             reverse("registration_access:attendance_check_in"),
             {
+                "event": self.event.pk,
                 "code": self.ticket.code,
-                "access_point": self.access_point.pk,
+                "identity_checked": "on",
+                "entry_point": self.access_point.pk,
             },
         )
         self.assertEqual(response.status_code, 302)
@@ -1346,59 +1515,93 @@ class RegistrationAccessCrudTests(TestCase):
         )
         self.ticket.refresh_from_db()
         self.assertEqual(self.ticket.status, Ticket.STATUS_USED)
-        self.assertEqual(self.access_point.current_occupancy, 1)
+        self.assertEqual(self.access_point.active_visits, 1)
+
+        duplicate_response = self.client.post(
+            reverse("registration_access:attendance_check_in"),
+            {
+                "event": self.event.pk,
+                "code": self.ticket.code,
+                "identity_checked": "on",
+                "entry_point": self.access_point.pk,
+            },
+        )
+        self.assertEqual(duplicate_response.status_code, 200)
+        self.assertContains(duplicate_response, "présence active")
 
         response = self.client.post(
-            reverse("registration_access:attendance_check_out", args=[attendance.pk])
+            reverse("registration_access:attendance_check_out", args=[attendance.pk]),
+            {"exit_point": exit_point.pk},
         )
         self.assertEqual(response.status_code, 302)
         attendance.refresh_from_db()
         self.ticket.refresh_from_db()
         self.assertIsNotNone(attendance.check_out)
+        self.assertEqual(attendance.exit_point, exit_point)
         self.assertEqual(self.ticket.status, Ticket.STATUS_USED)
-        self.assertEqual(self.access_point.current_occupancy, 0)
+        self.assertEqual(self.access_point.active_visits, 0)
 
         response = self.client.post(
             reverse("registration_access:attendance_check_in"),
             {
+                "event": self.event.pk,
                 "code": self.ticket.code,
-                "access_point": self.access_point.pk,
+                "identity_checked": "on",
+                "entry_point": self.access_point.pk,
             },
         )
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "n’est pas valide")
+        self.assertEqual(response.status_code, 302)
         self.assertEqual(
             Attendance.objects.filter(ticket=self.ticket, check_in__isnull=False).count(),
+            2,
+        )
+        self.assertEqual(
+            Attendance.objects.filter(
+                ticket=self.ticket,
+                check_in__isnull=False,
+                check_out__isnull=True,
+            ).count(),
             1,
         )
 
-    def test_check_in_enforces_event_match_and_point_capacity(self):
+    def test_check_in_enforces_event_and_point_direction_without_gate_capacity(self):
+        self.make_event(pk=99, title="Autre événement")
         other_event_point = AccessPoint.objects.create(
             event_id=99,
             name="Entrée autre événement",
             location="Hall Sud",
-            capacity=2,
         )
         response = self.client.post(
             reverse("registration_access:attendance_check_in"),
             {
+                "event": self.event.pk,
                 "code": self.ticket.code,
-                "access_point": other_event_point.pk,
+                "identity_checked": "on",
+                "entry_point": other_event_point.pk,
             },
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "autre événement")
+        self.assertContains(response, "point d’entrée de cet événement")
+        with self.assertRaisesMessage(ValidationError, "autre événement"):
+            check_in_ticket(self.ticket.code, other_event_point)
 
-        self.access_point.capacity = 1
-        self.access_point.save()
+        exit_only_point = AccessPoint.objects.create(
+            event_id=12,
+            name="Sortie uniquement",
+            location="Hall Sud",
+            direction=AccessPoint.DIRECTION_EXIT,
+        )
         response = self.client.post(
             reverse("registration_access:attendance_check_in"),
             {
+                "event": self.event.pk,
                 "code": self.ticket.code,
-                "access_point": self.access_point.pk,
+                "identity_checked": "on",
+                "entry_point": exit_only_point.pk,
             },
         )
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "point d’entrée de cet événement")
 
         second_registration = Registration.objects.create(
             user=self.user,
@@ -1415,18 +1618,35 @@ class RegistrationAccessCrudTests(TestCase):
         response = self.client.post(
             reverse("registration_access:attendance_check_in"),
             {
-                "code": second_ticket.code,
-                "access_point": self.access_point.pk,
+                "event": self.event.pk,
+                "code": self.ticket.code,
+                "identity_checked": "on",
+                "entry_point": self.access_point.pk,
             },
         )
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "capacité maximale")
-        self.assertFalse(Attendance.objects.filter(ticket=second_ticket).exists())
+        self.assertEqual(response.status_code, 302)
+
+        response = self.client.post(
+            reverse("registration_access:attendance_check_in"),
+            {
+                "event": self.event.pk,
+                "code": second_ticket.code,
+                "identity_checked": "on",
+                "entry_point": self.access_point.pk,
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(
+            Attendance.objects.filter(
+                ticket=second_ticket,
+                check_in__isnull=False,
+            ).exists()
+        )
 
     def test_checked_in_attendance_cannot_be_deleted_or_registration_cancelled(self):
         attendance = Attendance.objects.create(
             ticket=self.ticket,
-            access_point=self.access_point,
+            entry_point=self.access_point,
             check_in=timezone.now(),
         )
         self.ticket.status = Ticket.STATUS_USED
@@ -1457,3 +1677,739 @@ class RegistrationAccessCrudTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.registration.refresh_from_db()
         self.assertEqual(self.registration.status, Registration.STATUS_CONFIRMED)
+
+
+class RegistrationAiPaymentTests(TestCase):
+    def setUp(self):
+        now = timezone.now()
+        self.event = Event.objects.create(
+            pk=88,
+            title="Événement de test",
+            description="Test",
+            event_type=Event.EventType.FESTIVAL,
+            start_date=now + timedelta(days=5),
+            end_date=now + timedelta(days=6),
+            registration_deadline=now + timedelta(days=4),
+            capacity=100,
+            location="Tunis",
+        )
+        user_model = get_user_model()
+        self.user = user_model.objects.create_user(
+            email="ai-participant@example.test",
+            first_name="Ada",
+            last_name="Participant",
+            password="test-password",
+        )
+        self.admin = user_model.objects.create_superuser(
+            email="ai-admin@example.test",
+            first_name="Admin",
+            last_name="FannFlow",
+            password="admin-password",
+        )
+        self.registration = Registration.objects.create(
+            user=self.user,
+            event_id=88,
+            ticket_type=Registration.TICKET_TYPE_STANDARD,
+        )
+        self.ticket = Ticket.objects.create(
+            registration=self.registration,
+            price="25.00",
+            status=Ticket.STATUS_PENDING,
+        )
+        self.access_point = AccessPoint.objects.create(
+            event_id=88,
+            name="Entrée test",
+            location="Tunis",
+        )
+
+    def _paid_checkout_event(self, attempt, amount=None, event_id="evt_test_1"):
+        if amount is None:
+            amount = int(attempt.charge_amount * 100)
+        return {
+            "id": event_id,
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": attempt.checkout_session_id,
+                    "metadata": {"payment_attempt_id": str(attempt.pk)},
+                    "livemode": False,
+                    "amount_total": amount,
+                    "currency": attempt.charge_currency,
+                    "payment_status": "paid",
+                    "payment_intent": "pi_test_123",
+                }
+            },
+        }
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        STRIPE_SECRET_KEY="sk_test_example",
+        STRIPE_CURRENCY="usd",
+        TND_TO_USD_RATE="0.32",
+    )
+    @patch("registration_access.stripe_payments.stripe.checkout.Session.retrieve")
+    def test_paid_checkout_return_confirms_ticket_and_late_webhook_is_idempotent(
+        self,
+        retrieve_session,
+    ):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_return",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+        )
+        retrieve_session.return_value = {
+            "id": attempt.checkout_session_id,
+            "mode": "payment",
+            "metadata": {"payment_attempt_id": str(attempt.pk)},
+            "status": "complete",
+            "payment_status": "paid",
+            "livemode": False,
+            "amount_total": 800,
+            "currency": "usd",
+            "payment_intent": "pi_test_return",
+        }
+        self.client.force_login(self.user)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.get(
+                reverse("registration_access:payment_result"),
+                {"session_id": attempt.checkout_session_id},
+            )
+
+        self.assertContains(response, "Le paiement est confirmé")
+        attempt.refresh_from_db()
+        self.registration.refresh_from_db()
+        self.ticket.refresh_from_db()
+        self.assertEqual(attempt.status, PaymentAttempt.STATUS_PAID)
+        self.assertEqual(self.registration.status, Registration.STATUS_CONFIRMED)
+        self.assertEqual(self.registration.payment_status, Registration.PAYMENT_PAID)
+        self.assertEqual(self.ticket.status, Ticket.STATUS_AVAILABLE)
+        self.assertEqual(len(mail.outbox), 1)
+
+        process_stripe_webhook_event(
+            self._paid_checkout_event(attempt, event_id="evt_test_late_webhook")
+        )
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, PaymentAttempt.STATUS_PAID)
+        self.assertEqual(
+            StripeWebhookEvent.objects.filter(
+                payment_attempt=attempt,
+                processed_at__isnull=False,
+            ).count(),
+            2,
+        )
+        self.assertEqual(len(mail.outbox), 1)
+
+    @override_settings(
+        STRIPE_SECRET_KEY="sk_test_example",
+        STRIPE_CURRENCY="usd",
+        TND_TO_USD_RATE="0.32",
+    )
+    @patch("registration_access.stripe_payments.stripe.checkout.Session.retrieve")
+    def test_unpaid_checkout_return_does_not_confirm_registration(
+        self,
+        retrieve_session,
+    ):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_unpaid_return",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+        )
+        retrieve_session.return_value = {
+            "id": attempt.checkout_session_id,
+            "mode": "payment",
+            "metadata": {"payment_attempt_id": str(attempt.pk)},
+            "status": "open",
+            "payment_status": "unpaid",
+            "livemode": False,
+            "amount_total": 800,
+            "currency": "usd",
+        }
+        self.client.force_login(self.user)
+
+        response = self.client.get(
+            reverse("registration_access:payment_result"),
+            {"session_id": attempt.checkout_session_id},
+        )
+
+        self.assertContains(response, "en attente de confirmation")
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.status, Registration.STATUS_PENDING)
+        self.assertEqual(self.registration.payment_status, Registration.PAYMENT_PENDING)
+        self.assertFalse(
+            StripeWebhookEvent.objects.filter(payment_attempt=attempt).exists()
+        )
+
+    def test_rejected_reused_ticket_scan_is_recorded_for_human_review(self):
+        self.registration.status = Registration.STATUS_CONFIRMED
+        self.registration.payment_status = Registration.PAYMENT_PAID
+        self.registration.save(update_fields=("status", "payment_status"))
+        self.ticket.status = Ticket.STATUS_AVAILABLE
+        self.ticket.save(update_fields=("status",))
+        check_in_ticket(self.ticket.code, self.access_point, operator=self.admin)
+
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            reverse("registration_access:attendance_check_in"),
+            {
+                "event": self.event.pk,
+                "code": self.ticket.code,
+                "identity_checked": "on",
+                "entry_point": self.access_point.pk,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        scan = TicketScanAttempt.objects.latest("created_at")
+        self.assertEqual(scan.outcome, TicketScanAttempt.OUTCOME_REJECTED)
+        self.assertEqual(scan.reason, "ticket_already_inside")
+        self.assertEqual(scan.operator, self.admin)
+        self.assertEqual(scan.anomaly_score, 85)
+        self.assertNotEqual(scan.code_fingerprint, self.ticket.code)
+
+    def test_repeated_unknown_scan_alert_uses_hmac_not_raw_code(self):
+        for _ in range(3):
+            alert = record_ticket_scan_attempt(
+                "FF-999999",
+                TicketScanAttempt.OUTCOME_REJECTED,
+                "unknown_ticket",
+            )
+
+        self.assertEqual(alert.anomaly_score, 60)
+        self.assertEqual(alert.ticket, None)
+        self.assertNotEqual(alert.code_fingerprint, "FF-999999")
+        self.assertEqual(alert.reason, "unknown_ticket")
+
+    @override_settings(STRIPE_CURRENCY="usd", TND_TO_USD_RATE="0.32")
+    def test_signed_payment_event_is_idempotent_and_confirms_matching_test_amount(self):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_idempotent",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+        )
+        event = self._paid_checkout_event(attempt)
+
+        processed_attempt, processed = process_stripe_webhook_event(event)
+        self.assertTrue(processed)
+        self.assertEqual(processed_attempt.status, PaymentAttempt.STATUS_PAID)
+        self.registration.refresh_from_db()
+        self.ticket.refresh_from_db()
+        self.assertEqual(self.registration.status, Registration.STATUS_CONFIRMED)
+        self.assertEqual(self.registration.payment_status, Registration.PAYMENT_PAID)
+        self.assertEqual(self.ticket.status, Ticket.STATUS_AVAILABLE)
+
+        _same_attempt, processed_again = process_stripe_webhook_event(event)
+        self.assertFalse(processed_again)
+        self.assertEqual(
+            StripeWebhookEvent.objects.filter(event_id="evt_test_1").count(),
+            1,
+        )
+
+    @override_settings(STRIPE_CURRENCY="usd", TND_TO_USD_RATE="0.32")
+    def test_payment_amount_mismatch_requires_review_and_does_not_confirm_registration(self):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_mismatch",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+        )
+
+        process_stripe_webhook_event(
+            self._paid_checkout_event(
+                attempt,
+                amount=2500,
+                event_id="evt_test_mismatch",
+            )
+        )
+
+        attempt.refresh_from_db()
+        self.registration.refresh_from_db()
+        self.assertEqual(attempt.status, PaymentAttempt.STATUS_REVIEW)
+        self.assertEqual(attempt.anomaly_score, 100)
+        self.assertEqual(attempt.review_status, PaymentAttempt.REVIEW_OPEN)
+        self.assertEqual(self.registration.status, Registration.STATUS_PENDING)
+        self.assertEqual(self.registration.payment_status, Registration.PAYMENT_PENDING)
+
+    def test_repeated_stripe_payment_failures_raise_review_alert_without_blocking_user(self):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_failed_intents",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+        )
+
+        for event_id in ("evt_payment_failure_1", "evt_payment_failure_2"):
+            process_stripe_webhook_event(
+                {
+                    "id": event_id,
+                    "type": "payment_intent.payment_failed",
+                    "data": {
+                        "object": {
+                            "id": "pi_test_failed",
+                            "metadata": {"payment_attempt_id": str(attempt.pk)},
+                            "last_payment_error": {"code": "card_declined"},
+                        }
+                    },
+                }
+            )
+
+        attempt.refresh_from_db()
+        self.registration.refresh_from_db()
+        self.assertEqual(attempt.status, PaymentAttempt.STATUS_PENDING)
+        self.assertEqual(attempt.anomaly_score, 60)
+        self.assertEqual(attempt.review_status, PaymentAttempt.REVIEW_OPEN)
+        self.assertEqual(self.registration.status, Registration.STATUS_PENDING)
+
+    @override_settings(
+        OPENROUTER_API_KEY="test-key",
+        OPENROUTER_MODEL="nvidia/nemotron-3.5-lightning:free",
+    )
+    def test_ai_scan_triage_sends_aggregate_signal_without_ticket_or_personal_data(self):
+        scan = TicketScanAttempt.objects.create(
+            ticket=self.ticket,
+            event_id=self.registration.event_id,
+            entry_point=self.access_point,
+            operator=self.admin,
+            code_fingerprint="a" * 64,
+            outcome=TicketScanAttempt.OUTCOME_REJECTED,
+            reason="ticket_already_inside",
+            anomaly_score=85,
+            anomaly_reasons=[
+                "Le même billet a été présenté alors qu’une visite est encore active."
+            ],
+        )
+        self.client.force_login(self.admin)
+        mock_client = Mock()
+        mock_client.chat.completions.create.return_value.choices = [
+            Mock(
+                message=Mock(
+                    content=(
+                        '{"score":87,'
+                        '"summary":"Vérifier la chronologie des scans."}'
+                    ),
+                    tool_calls=None,
+                )
+            )
+        ]
+
+        with patch(
+            "registration_access.risk_ai.OpenAI",
+            return_value=mock_client,
+        ) as mock_openai:
+            response = self.client.post(
+                reverse(
+                    "registration_access:anomaly_ai_analysis",
+                    args=("scan", scan.pk),
+                ),
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        scan.refresh_from_db()
+        self.assertEqual(scan.ai_score, 87)
+        self.assertEqual(scan.ai_summary, "Vérifier la chronologie des scans.")
+        self.assertEqual(scan.review_status, TicketScanAttempt.REVIEW_OPEN)
+        self.assertIsNotNone(scan.ai_analyzed_at)
+        scan_row = (
+            response.content.decode()
+            .split(f'id="anomaly-scan-{scan.pk}">', 1)[1]
+            .split("</article>", 1)[0]
+        )
+        self.assertIn(
+            "L’évaluation est enregistrée. La décision finale reste humaine.",
+            scan_row,
+        )
+        mock_openai.assert_called_once_with(
+            api_key="test-key",
+            base_url="https://openrouter.ai/api/v1",
+            timeout=15.0,
+            max_retries=1,
+        )
+        sent_context = json.loads(
+            mock_client.chat.completions.create.call_args.kwargs["messages"][1][
+                "content"
+            ]
+        )
+        self.assertEqual(sent_context["signal_type"], "ticket_scan")
+        self.assertNotIn("ticket_id", sent_context)
+        self.assertNotIn("operator_id", sent_context)
+        serialized_context = json.dumps(sent_context)
+        self.assertNotIn(self.ticket.code, serialized_context)
+        self.assertNotIn(self.user.email, serialized_context)
+        self.assertNotIn(self.access_point.name, serialized_context)
+
+    @override_settings(
+        OPENROUTER_API_KEY="test-key",
+        OPENROUTER_MODEL="nvidia/nemotron-3.5-lightning:free",
+    )
+    def test_ai_scan_retries_empty_response_and_accepts_structured_assessment(self):
+        scan = TicketScanAttempt.objects.create(
+            code_fingerprint="d" * 64,
+            outcome=TicketScanAttempt.OUTCOME_REJECTED,
+            reason="ticket_already_inside",
+            anomaly_score=85,
+            anomaly_reasons=[
+                "Le même billet a été présenté alors qu’une visite est encore active."
+            ],
+        )
+        self.client.force_login(self.admin)
+        function_call = Mock()
+        function_call.name = "submit_risk_assessment"
+        function_call.arguments = (
+            '{"score":82,"summary":"Le billet a été présenté pendant une visite active."}'
+        )
+        mock_client = Mock()
+        mock_client.chat.completions.create.side_effect = [
+            Mock(
+                choices=[
+                    Mock(
+                        message=Mock(content=None, tool_calls=None),
+                        finish_reason="stop",
+                    )
+                ]
+            ),
+            Mock(
+                choices=[
+                    Mock(
+                        message=Mock(
+                            content=None,
+                            tool_calls=[Mock(function=function_call)],
+                        ),
+                        finish_reason="tool_calls",
+                    )
+                ]
+            ),
+        ]
+
+        with patch(
+            "registration_access.risk_ai.OpenAI",
+            return_value=mock_client,
+        ):
+            response = self.client.post(
+                reverse(
+                    "registration_access:anomaly_ai_analysis",
+                    args=("scan", scan.pk),
+                ),
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        scan.refresh_from_db()
+        self.assertEqual(scan.ai_score, 82)
+        self.assertEqual(
+            scan.ai_summary,
+            "Le billet a été présenté pendant une visite active.",
+        )
+        self.assertEqual(mock_client.chat.completions.create.call_count, 2)
+        self.assertEqual(
+            mock_client.chat.completions.create.call_args.kwargs["tool_choice"],
+            {
+                "type": "function",
+                "function": {"name": "submit_risk_assessment"},
+            },
+        )
+
+    @override_settings(
+        OPENROUTER_API_KEY="test-key",
+        OPENROUTER_MODEL="nvidia/nemotron-3.5-lightning:free",
+    )
+    def test_ai_payment_triage_does_not_send_identity_or_amount(self):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_ai_triage",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+            status=PaymentAttempt.STATUS_REVIEW,
+            anomaly_score=100,
+            anomaly_reasons=[
+                "Le mode, le montant ou la devise du paiement Stripe ne correspond pas à la session de test attendue."
+            ],
+        )
+        self.client.force_login(self.admin)
+        mock_client = Mock()
+        mock_client.chat.completions.create.return_value.choices = [
+            Mock(
+                message=Mock(
+                    content=(
+                        '{"score":64,'
+                        '"summary":"Contrôler la cohérence du signal Stripe."}'
+                    ),
+                    tool_calls=None,
+                )
+            )
+        ]
+
+        with patch(
+            "registration_access.risk_ai.OpenAI",
+            return_value=mock_client,
+        ):
+            response = self.client.post(
+                reverse(
+                    "registration_access:anomaly_ai_analysis",
+                    args=("payment", attempt.pk),
+                ),
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.ai_score, 64)
+        self.assertEqual(attempt.review_status, PaymentAttempt.REVIEW_OPEN)
+        sent_context = json.loads(
+            mock_client.chat.completions.create.call_args.kwargs["messages"][1][
+                "content"
+            ]
+        )
+        self.assertEqual(sent_context["signal_type"], "payment")
+        self.assertNotIn("registration_id", sent_context)
+        self.assertNotIn("amount", sent_context)
+        self.assertNotIn("currency", sent_context)
+        self.assertNotIn(self.user.email, json.dumps(sent_context))
+
+    @override_settings(OPENROUTER_API_KEY="")
+    def test_ai_risk_triage_requires_openrouter_and_preserves_alert(self):
+        scan = TicketScanAttempt.objects.create(
+            code_fingerprint="b" * 64,
+            outcome=TicketScanAttempt.OUTCOME_REJECTED,
+            reason="unknown_ticket",
+            anomaly_score=60,
+            anomaly_reasons=["Plusieurs scans refusés du même code ont été détectés."],
+        )
+        self.client.force_login(self.admin)
+
+        with patch("registration_access.risk_ai.OpenAI") as mock_openai:
+            response = self.client.post(
+                reverse(
+                    "registration_access:anomaly_ai_analysis",
+                    args=("scan", scan.pk),
+                ),
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Configure OPENROUTER_API_KEY")
+        scan.refresh_from_db()
+        self.assertIsNone(scan.ai_score)
+        self.assertEqual(scan.review_status, TicketScanAttempt.REVIEW_OPEN)
+        mock_openai.assert_not_called()
+
+    @override_settings(
+        OPENROUTER_API_KEY="test-key",
+        OPENROUTER_MODEL="nvidia/nemotron-3.5-lightning:free",
+    )
+    def test_ai_triage_rejects_malformed_score_without_changing_review_state(self):
+        scan = TicketScanAttempt.objects.create(
+            code_fingerprint="c" * 64,
+            outcome=TicketScanAttempt.OUTCOME_REJECTED,
+            reason="unknown_ticket",
+            anomaly_score=60,
+            anomaly_reasons=["Plusieurs scans refusés du même code ont été détectés."],
+        )
+        self.client.force_login(self.admin)
+        mock_client = Mock()
+        mock_client.chat.completions.create.return_value.choices = [
+            Mock(
+                message=Mock(
+                    content='{"score":[],"summary":"Résultat invalide."}',
+                    tool_calls=None,
+                ),
+                finish_reason="stop",
+            )
+        ]
+
+        with patch(
+            "registration_access.risk_ai.OpenAI",
+            return_value=mock_client,
+        ):
+            response = self.client.post(
+                reverse(
+                    "registration_access:anomaly_ai_analysis",
+                    args=("scan", scan.pk),
+                ),
+                follow=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "format attendu")
+        scan.refresh_from_db()
+        self.assertIsNone(scan.ai_score)
+        self.assertEqual(scan.review_status, TicketScanAttempt.REVIEW_OPEN)
+
+    @override_settings(
+        OPENROUTER_API_KEY="test-key",
+        OPENROUTER_BASE_URL="https://openrouter.ai/api/v1",
+        OPENROUTER_MODEL="nvidia/nemotron-3.5-lightning:free",
+    )
+    def test_assistant_sends_only_a_predefined_topic_to_openrouter(self):
+        self.client.force_login(self.user)
+        mock_client = Mock()
+        mock_client.chat.completions.create.return_value.choices = [
+            Mock(
+                message=Mock(
+                    content="Le paiement de test passe par Stripe Checkout."
+                )
+            )
+        ]
+        with patch(
+            "registration_access.assistant.OpenAI",
+            return_value=mock_client,
+        ) as mock_openai:
+            response = self.client.post(
+                reverse("registration_access:assistant"),
+                {"topic": "payment", "question": "my private payment data"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Le paiement de test passe par Stripe Checkout.")
+        mock_openai.assert_called_once_with(
+            api_key="test-key",
+            base_url="https://openrouter.ai/api/v1",
+            timeout=15.0,
+            max_retries=1,
+        )
+        messages = mock_client.chat.completions.create.call_args.kwargs["messages"]
+        self.assertEqual(
+            messages[1]["content"],
+            "Comment fonctionne le paiement avec Stripe ?",
+        )
+        self.assertNotIn(
+            "my private payment data",
+            " ".join(message["content"] for message in messages),
+        )
+        self.assertEqual(
+            mock_client.chat.completions.create.call_args.kwargs["extra_body"],
+            {"reasoning": {"effort": "low"}},
+        )
+        self.assertEqual(
+            mock_client.chat.completions.create.call_args.kwargs["max_tokens"],
+            1536,
+        )
+
+    @override_settings(OPENROUTER_API_KEY="")
+    def test_assistant_does_not_answer_locally_when_openrouter_is_unconfigured(self):
+        self.client.force_login(self.user)
+        with patch("registration_access.assistant.OpenAI") as mock_openai:
+            response = self.client.post(
+                reverse("registration_access:assistant"),
+                {"topic": "payment"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "L’assistant OpenRouter nécessite")
+        self.assertContains(response, "Configuration requise")
+        self.assertNotContains(response, "Réponses immédiates activées")
+        mock_openai.assert_not_called()
+
+    @override_settings(
+        OPENROUTER_API_KEY="test-key",
+        OPENROUTER_MODEL="gpt-4o-mini",
+    )
+    def test_assistant_rejects_non_free_openrouter_models(self):
+        self.client.force_login(self.user)
+        with patch("registration_access.assistant.OpenAI") as mock_openai:
+            response = self.client.post(
+                reverse("registration_access:assistant"),
+                {"topic": "payment"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "le modèle doit se terminer par")
+        mock_openai.assert_not_called()
+
+    def test_assistant_rejects_unknown_topics_without_calling_openai(self):
+        self.client.force_login(self.user)
+        with patch("registration_access.assistant.OpenAI") as mock_openai:
+            response = self.client.post(
+                reverse("registration_access:assistant"),
+                {"topic": "unknown"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("topic", response.context["form"].errors)
+        mock_openai.assert_not_called()
+
+    def test_staff_can_review_anomaly_without_automatic_participant_block(self):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+            status=PaymentAttempt.STATUS_REVIEW,
+            anomaly_score=100,
+            anomaly_reasons=["Test de vérification."],
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse(
+                "registration_access:anomaly_review",
+                args=["payment", attempt.pk],
+            ),
+            {"review_status": PaymentAttempt.REVIEW_CONFIRMED},
+        )
+
+        self.assertRedirects(response, reverse("registration_access:anomalies"))
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.review_status, PaymentAttempt.REVIEW_CONFIRMED)
+        self.assertEqual(attempt.reviewed_by, self.admin)
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.status, Registration.STATUS_PENDING)
+
+    def test_stripe_webhook_endpoint_is_available_without_login(self):
+        attempt = PaymentAttempt.objects.create(
+            registration=self.registration,
+            checkout_session_id="cs_test_public_webhook",
+            amount=Decimal("25.00"),
+            currency="tnd",
+            charge_amount=Decimal("8.00"),
+            charge_currency="usd",
+            exchange_rate=Decimal("0.32"),
+        )
+        event = self._paid_checkout_event(attempt, event_id="evt_test_public")
+        with override_settings(STRIPE_WEBHOOK_SECRET="whsec_test"):
+            with patch(
+                "registration_access.views.stripe.Webhook.construct_event",
+                return_value=event,
+            ):
+                response = self.client.post(
+                    reverse("registration_access:stripe_webhook"),
+                    data=b"{}",
+                    content_type="application/json",
+                    HTTP_STRIPE_SIGNATURE="signature",
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.registration.refresh_from_db()
+        self.assertEqual(self.registration.payment_status, Registration.PAYMENT_PAID)
+
+    def test_tnd_conversion_uses_fixed_rate_and_rounds_to_usd_cents(self):
+        charge_amount, exchange_rate = convert_tnd_to_usd(
+            Decimal("90.00"),
+            Decimal("0.32"),
+        )
+
+        self.assertEqual(charge_amount, Decimal("28.80"))
+        self.assertEqual(exchange_rate, Decimal("0.32000000"))

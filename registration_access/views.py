@@ -4,15 +4,21 @@ import logging
 import smtplib
 from decimal import Decimal
 
+import stripe
+from openai import OpenAIError
+from django.conf import settings
+from django.views.decorators.csrf import csrf_exempt
 from django.shortcuts import render
 from django.db import transaction
-from django.db.models import Count, Exists, F, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, Exists, F, Min, OuterRef, Q, Subquery, Sum
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import ValidationError
-from django.http import Http404, HttpResponse, HttpResponseRedirect
+from django.http import Http404, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
+from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.views.generic import (
     CreateView,
     DeleteView,
@@ -29,22 +35,56 @@ from users_teams.permissions import AdministratorRequiredMixin
 from .entities import MODULE
 from .forms import (
     AccessPointForm,
+    AnomalyReviewForm,
     AttendanceForm,
     CheckInForm,
+    CheckOutForm,
     FreeTicketConfirmationForm,
     ParticipantRegistrationForm,
-    PrototypePaymentForm,
+    RegistrationAssistantForm,
     RegistrationForm,
+    StripeCheckoutForm,
     TicketForm,
     validate_event_registration,
 )
-from .models import AccessPoint, Attendance, Registration, Ticket
+from .models import (
+    AccessPoint,
+    Attendance,
+    PaymentAttempt,
+    Registration,
+    Ticket,
+    TicketScanAttempt,
+)
+from .group_views import GroupRegistrationView
+from .live_tickets import (
+    STEP_SECONDS,
+    PresentedCodeError,
+    create_live_token,
+    create_reserve_tokens,
+    is_pdf_token,
+    read_pdf_token,
+    resolve_presented_code,
+    seconds_until_renewal,
+)
 from .qr_codes import qr_code_data_uri
+from .risk_detection import record_ticket_scan_attempt
+from .risk_ai import analyze_risk_alert
+from .assistant import answer_registration_question
+from .presentation import (
+    SCAN_REASON_LABELS,
+    attach_events,
+    duration_label,
+    journey,
+    latest_passages,
+    next_ticket_for,
+)
 from .ticket_documents import ticket_pdf_response
+from .venue_plan import venue_plans
 from .services import (
     create_registration_ticket,
     check_in_ticket,
     check_out_attendance,
+    check_out_ticket,
     confirm_participant_registration,
     event_registration_count,
     offer_next_waitlisted,
@@ -54,6 +94,14 @@ from .services import (
     ticket_is_ready_for_qr,
 )
 from .notifications import send_ticket_confirmation_email
+from .stripe_payments import (
+    close_group_checkouts,
+    convert_tnd_to_usd,
+    create_checkout_session,
+    payable_group_registrations,
+    process_stripe_webhook_event,
+    reconcile_completed_checkout_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +217,8 @@ class RegistrationListView(CsvExportMixin, RegistrationAccessListView):
                 | Q(user__last_name__icontains=self.search_query)
                 | Q(user__email__icontains=self.search_query)
                 | Q(ticket_type__icontains=self.search_query)
+                | Q(guest_name__icontains=self.search_query)
+                | Q(group_name__icontains=self.search_query)
             )
             if self.search_query.isdecimal():
                 search_filter |= Q(event_id=int(self.search_query))
@@ -213,7 +263,7 @@ class RegistrationListView(CsvExportMixin, RegistrationAccessListView):
             (
                 (
                     registration.pk,
-                    registration.user.get_full_name() or registration.user.email,
+                    registration.participant_name,
                     registration.user.email,
                     registration.event_id,
                     registration.registration_date.isoformat(),
@@ -249,8 +299,16 @@ class RegistrationListView(CsvExportMixin, RegistrationAccessListView):
                     "pk",
                     filter=Q(payment_status=Registration.PAYMENT_PAID),
                 ),
+                waiting=Count(
+                    "pk",
+                    filter=Q(status__in=(
+                        Registration.STATUS_WAITLISTED,
+                        Registration.STATUS_OFFERED,
+                    )),
+                ),
             ),
         })
+        context["registrations"] = attach_events(context["registrations"])
         return context
 
 
@@ -258,6 +316,17 @@ class RegistrationDetailView(AdministratorRequiredMixin, DetailView):
     model = Registration
     template_name = "registration_access/registrations/details.html"
     context_object_name = "registration"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        registration = self.object
+        attach_events([registration])
+        attendances = list(
+            Attendance.objects.filter(ticket__registration=registration)
+            .select_related("entry_point", "exit_point")
+        )
+        context["journey"] = journey(registration, attendances)
+        return context
 
 
 class RegistrationCreateView(AdministratorRequiredMixin, CreateView):
@@ -336,6 +405,15 @@ class RegistrationDeleteView(AdministratorRequiredMixin, DeleteView):
                 "Cette inscription possède des présences enregistrées. Supprimez d’abord les brouillons ; les entrées effectuées doivent être conservées.",
             )
             return HttpResponseRedirect(self.get_success_url())
+        if (
+            self.object.payment_attempts.exists()
+            or self.object.group_payment_attempts.exists()
+        ):
+            messages.error(
+                self.request,
+                "Cette inscription possède un historique de paiement qui doit être conservé.",
+            )
+            return HttpResponseRedirect(self.get_success_url())
         event_id = self.object.event_id
         had_seat = self.object.status not in (
             Registration.STATUS_CANCELLED,
@@ -364,8 +442,17 @@ class ParticipantRegistrationListView(LoginRequiredMixin, PaginationOptionsMixin
                     )
                 )
             )
+            .select_related("user")
             .prefetch_related("tickets")
         )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        registrations = attach_events(context["registrations"])
+        for registration in registrations:
+            registration.journey = journey(registration)
+        context["registrations"] = registrations
+        return context
 
 
 class ParticipantRegistrationCreateView(LoginRequiredMixin, CreateView):
@@ -375,6 +462,9 @@ class ParticipantRegistrationCreateView(LoginRequiredMixin, CreateView):
     success_url = reverse_lazy("registration_access:my_registrations")
 
     def dispatch(self, request, *args, **kwargs):
+        # « ?groupe=1 » : même page d'inscription, en version groupe.
+        if "groupe" in request.GET:
+            return GroupRegistrationView.as_view()(request, *args, **kwargs)
         process_expired_waitlist_offers()
         return super().dispatch(request, *args, **kwargs)
 
@@ -450,7 +540,7 @@ class ParticipantRegistrationCreateView(LoginRequiredMixin, CreateView):
         else:
             messages.success(
                 self.request,
-                "Votre demande est enregistrée. Retrouvez votre billet pour le confirmer gratuitement ou simuler le paiement ; aucun débit réel n’est effectué.",
+                "Votre demande est enregistrée. Confirmez gratuitement votre billet ou poursuivez vers Stripe Checkout en mode test.",
             )
         return response
 
@@ -478,6 +568,11 @@ class ParticipantRegistrationCancelView(LoginRequiredMixin, View):
                 "Seule une inscription en attente ou une place proposée peut être annulée ici.",
             )
         else:
+            try:
+                close_group_checkouts(registration)
+            except ValidationError as error:
+                messages.error(request, " ".join(error.messages))
+                return redirect("registration_access:my_registrations")
             event_id = registration.event_id
             registration.status = Registration.STATUS_CANCELLED
             registration.waitlist_offer_expires_at = None
@@ -519,16 +614,37 @@ class ParticipantRegistrationConfirmView(LoginRequiredMixin, FormView):
         ):
             messages.error(request, "Aucun billet en attente ne peut être confirmé.")
             return redirect("registration_access:my_tickets")
+        self.ticket_amount = sum(ticket.price for ticket in self.tickets)
+        self.group_tickets = list(
+            Ticket.objects.filter(
+                registration__in=payable_group_registrations(self.registration)
+            ).select_related("registration", "registration__user").order_by("pk")
+        )
+        # Le choix n'a de sens qu'avec au moins deux billets à payer.
+        self.can_pay_group = len(self.group_tickets) > 1
+        self.pay_group = self.can_pay_group and request.GET.get("groupe") == "1"
+        if self.pay_group:
+            self.tickets = self.group_tickets
         self.total_amount = sum(
             (ticket.price for ticket in self.tickets),
             Decimal("0.00"),
         )
         self.payment_required = self.total_amount > Decimal("0.00")
+        self.charge_amount = None
+        self.exchange_rate = None
+        self.conversion_errors = []
+        if self.payment_required:
+            try:
+                self.charge_amount, self.exchange_rate = convert_tnd_to_usd(
+                    self.total_amount
+                )
+            except ValidationError as error:
+                self.conversion_errors = error.messages
         return super().dispatch(request, *args, **kwargs)
 
     def get_form_class(self):
         if self.payment_required:
-            return PrototypePaymentForm
+            return StripeCheckoutForm
         return FreeTicketConfirmationForm
 
     def get_context_data(self, **kwargs):
@@ -537,12 +653,53 @@ class ParticipantRegistrationConfirmView(LoginRequiredMixin, FormView):
             registration=self.registration,
             tickets=self.tickets,
             total_amount=self.total_amount,
+            charge_amount=self.charge_amount,
+            exchange_rate=self.exchange_rate,
+            conversion_errors=self.conversion_errors,
             payment_required=self.payment_required,
+            stripe_test_configured=settings.STRIPE_SECRET_KEY.startswith("sk_test_"),
+            stripe_currency_configured=settings.STRIPE_CURRENCY.lower() == "usd",
             waitlist_offer_expires_at=self.registration.waitlist_offer_expires_at,
+            can_pay_group=self.can_pay_group,
+            pay_group=self.pay_group,
+            group_count=len(self.group_tickets),
+            group_amount=sum(ticket.price for ticket in self.group_tickets),
+            ticket_amount=self.ticket_amount,
+            event=Event.objects.filter(pk=self.registration.event_id).first(),
         )
         return context
 
     def form_valid(self, form):
+        if self.payment_required:
+            success_url = (
+                f"{self.request.build_absolute_uri(reverse('registration_access:payment_result'))}"
+                "?session_id={CHECKOUT_SESSION_ID}"
+            )
+            cancel_url = self.request.build_absolute_uri(
+                reverse(
+                    "registration_access:payment_cancel",
+                    kwargs={"pk": self.registration.pk},
+                )
+            ) + ("?groupe=1" if self.pay_group else "")
+            try:
+                _attempt, checkout_url = create_checkout_session(
+                    self.registration.pk,
+                    self.request.user,
+                    success_url=success_url,
+                    cancel_url=cancel_url,
+                    group=self.pay_group,
+                )
+            except ValidationError as error:
+                form.add_error(None, error)
+                return self.form_invalid(form)
+            if checkout_url is None:
+                messages.success(
+                    self.request,
+                    "Votre paiement est confirmé. Votre billet est activé.",
+                )
+                return redirect("registration_access:my_tickets")
+            return redirect(checkout_url)
+
         try:
             registration = confirm_participant_registration(
                 self.registration.pk,
@@ -557,12 +714,114 @@ class ParticipantRegistrationConfirmView(LoginRequiredMixin, FormView):
             if registration.payment_status == Registration.PAYMENT_PAID:
                 messages.success(
                     self.request,
-                    "Votre paiement de test est confirmé. Votre billet est activé.",
+                    "Votre paiement est confirmé. Votre billet est activé.",
                 )
             else:
                 messages.success(self.request, "Votre billet gratuit est confirmé.")
             _send_confirmation_email(self.request, registration.pk)
         return redirect("registration_access:my_tickets")
+
+
+class RegistrationAssistantView(LoginRequiredMixin, FormView):
+    template_name = "registration_access/participants/assistant.html"
+    form_class = RegistrationAssistantForm
+
+    def form_valid(self, form):
+        try:
+            self.answer = answer_registration_question(
+                form.cleaned_data["topic"],
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.form_invalid(form)
+        except OpenAIError:
+            logger.exception("The registration assistant request failed.")
+            form.add_error(
+                None,
+                "L’assistant IA est temporairement indisponible. Réessaie plus tard.",
+            )
+            return self.form_invalid(form)
+        return self.render_to_response(self.get_context_data(form=form))
+
+    def get_success_url(self):
+        return reverse_lazy("registration_access:assistant")
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["answer"] = getattr(self, "answer", "")
+        context["assistant_ai_enabled"] = (
+            bool(settings.OPENROUTER_API_KEY)
+            and settings.OPENROUTER_MODEL.endswith(":free")
+        )
+        return context
+
+
+class StripePaymentResultView(LoginRequiredMixin, TemplateView):
+    template_name = "registration_access/participants/payment_result.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        session_id = self.request.GET.get("session_id", "").strip()
+        attempt = get_object_or_404(
+            PaymentAttempt.objects.select_related("registration"),
+            checkout_session_id=session_id,
+            registration__user=self.request.user,
+        )
+        context["verification_error"] = ""
+        if attempt.status == PaymentAttempt.STATUS_PENDING:
+            try:
+                attempt, _processed = reconcile_completed_checkout_session(attempt)
+            except ValidationError as error:
+                context["verification_error"] = " ".join(error.messages)
+        context["attempt"] = attempt
+        context["group_count"] = attempt.group_registrations.count()
+        context["group_name"] = attempt.registration.group_name
+        return context
+
+
+class StripePaymentCancelView(LoginRequiredMixin, TemplateView):
+    template_name = "registration_access/participants/payment_cancel.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["registration"] = get_object_or_404(
+            Registration,
+            pk=self.kwargs["pk"],
+            user=self.request.user,
+        )
+        return context
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class StripeWebhookView(View):
+    http_method_names = ["post"]
+
+    def post(self, request, *args, **kwargs):
+        webhook_secret = settings.STRIPE_WEBHOOK_SECRET
+        if not webhook_secret:
+            logger.error("Stripe webhook secret is not configured.")
+            return HttpResponse("Webhook unavailable.", status=503)
+
+        signature = request.headers.get("Stripe-Signature", "")
+        try:
+            event = stripe.Webhook.construct_event(
+                request.body,
+                signature,
+                webhook_secret,
+            )
+        except ValueError:
+            logger.warning("Stripe webhook received an invalid payload.")
+            return HttpResponse("Invalid payload.", status=400)
+        except stripe.SignatureVerificationError:
+            logger.warning("Stripe webhook signature verification failed.")
+            return HttpResponse("Invalid signature.", status=400)
+
+        try:
+            process_stripe_webhook_event(event)
+        except ValidationError:
+            logger.exception("Stripe webhook event could not be matched locally.")
+            return HttpResponse("Event could not be processed.", status=400)
+        return HttpResponse("Webhook received.", status=200)
 
 
 class ParticipantTicketListView(LoginRequiredMixin, PaginationOptionsMixin, ListView):
@@ -572,12 +831,124 @@ class ParticipantTicketListView(LoginRequiredMixin, PaginationOptionsMixin, List
 
     def get_queryset(self):
         process_expired_waitlist_offers()
-        return Ticket.objects.filter(
+        queryset = Ticket.objects.filter(
             registration__user=self.request.user
-        ).select_related("registration")
+        ).select_related("registration", "registration__user")
+        self.selected_group = self.request.GET.get("groupe", "").strip()
+        if self.selected_group:
+            queryset = queryset.filter(registration__group_name=self.selected_group)
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        tickets = list(context["tickets"])
+        events = Event.objects.select_related("venue").in_bulk(
+            {ticket.registration.event_id for ticket in tickets}
+        )
+        for ticket in tickets:
+            ticket.event = events.get(ticket.registration.event_id)
+        context["tickets"] = tickets
+        context["selected_group"] = self.selected_group
+        context["groups_to_pay"] = self._groups_to_pay()
+        return context
 
 
-class ParticipantTicketDetailView(LoginRequiredMixin, DetailView):
+    def _groups_to_pay(self):
+        groups = Ticket.objects.filter(
+            registration__user=self.request.user,
+            registration__status=Registration.STATUS_PENDING,
+            registration__payment_status=Registration.PAYMENT_PENDING,
+            status=Ticket.STATUS_PENDING,
+            price__gt=0,
+        ).exclude(registration__group_name="")
+        if self.selected_group:
+            groups = groups.filter(registration__group_name=self.selected_group)
+        return (
+            groups.values("registration__event_id", "registration__group_name")
+            .annotate(count=Count("pk"), total=Sum("price"), first=Min("registration_id"))
+            .filter(count__gt=1)
+            .order_by("first")
+        )
+
+
+def _live_ticket_state(ticket):
+    """État affiché sur le billet : prêt, sur place, ou raison de l'attente."""
+    if ticket_is_ready_for_qr(ticket):
+        return "ready"
+    if ticket.status in (Ticket.STATUS_CANCELLED, Ticket.STATUS_REFUND):
+        return "invalid"
+    if ticket.attendances.filter(
+        check_in__isnull=False,
+        check_out__isnull=True,
+    ).exists():
+        return "inside"
+    return "pending"
+
+
+class LiveTicketMixin:
+    """Fiche billet dont le QR se renouvelle ; « ?live=1 » renvoie le code courant."""
+
+    template_name = "registration_access/tickets/details.html"
+    context_object_name = "ticket"
+
+    def _live_data(self):
+        state = _live_ticket_state(self.object)
+        data = {"state": state, "step": STEP_SECONDS}
+        # Le code sert aussi à scanner la sortie.
+        if state in ("ready", "inside"):
+            data["qr"] = qr_code_data_uri(create_live_token(self.object))
+            if "reserve" in self.request.GET:
+                data["reserve"] = [
+                    qr_code_data_uri(token)
+                    for token in create_reserve_tokens(self.object)
+                ]
+            data["expires_in"] = seconds_until_renewal()
+        return data
+
+    def get(self, request, *args, **kwargs):
+        if "live" not in request.GET:
+            response = super().get(request, *args, **kwargs)
+            response["Cache-Control"] = "no-store"
+            return response
+        self.object = self.get_object()
+        response = JsonResponse(self._live_data())
+        response["Cache-Control"] = "no-store"
+        return response
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        live = self._live_data()
+        registration = self.object.registration
+        siblings = []
+        if registration.group_name:
+            siblings = list(
+                Ticket.objects.filter(
+                    registration__user_id=registration.user_id,
+                    registration__event_id=registration.event_id,
+                    registration__group_name=registration.group_name,
+                )
+                .order_by("pk")
+                .values_list("pk", flat=True)
+            )
+        position = siblings.index(self.object.pk) if self.object.pk in siblings else 0
+        context.update({
+            "live": live,
+            "qr_code_image": live.get("qr"),
+            "event": Event.objects.select_related("venue")
+            .filter(pk=registration.event_id)
+            .first(),
+            "is_owner": registration.user_id == self.request.user.pk,
+            "group_position": position + 1,
+            "group_total": len(siblings),
+            "previous_ticket": siblings[position - 1] if position > 0 else None,
+            "next_ticket": (
+                siblings[position + 1] if position + 1 < len(siblings) else None
+            ),
+        })
+        return context
+
+
+class ParticipantTicketDetailView(LiveTicketMixin, LoginRequiredMixin, DetailView):
     model = Ticket
     template_name = "registration_access/tickets/details.html"
     context_object_name = "ticket"
@@ -587,12 +958,6 @@ class ParticipantTicketDetailView(LoginRequiredMixin, DetailView):
             "registration",
             "registration__user",
         )
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        if ticket_is_ready_for_qr(self.object):
-            context["qr_code_image"] = qr_code_data_uri(self.object.code)
-        return context
 
 
 class TicketListView(RegistrationAccessListView):
@@ -613,6 +978,7 @@ class TicketListView(RegistrationAccessListView):
                 | Q(registration__user__first_name__icontains=self.search_query)
                 | Q(registration__user__last_name__icontains=self.search_query)
                 | Q(registration__user__email__icontains=self.search_query)
+                | Q(registration__guest_name__icontains=self.search_query)
             )
             queryset = queryset.filter(search_filter)
 
@@ -642,19 +1008,14 @@ class TicketListView(RegistrationAccessListView):
                 cancelled=Count("pk", filter=Q(status=Ticket.STATUS_CANCELLED)),
             ),
         })
+        attach_events([ticket.registration for ticket in context["tickets"]])
         return context
 
 
-class TicketDetailView(AdministratorRequiredMixin, DetailView):
+class TicketDetailView(LiveTicketMixin, AdministratorRequiredMixin, DetailView):
     model = Ticket
     template_name = "registration_access/tickets/details.html"
     context_object_name = "ticket"
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        if ticket_is_ready_for_qr(self.object):
-            context["qr_code_image"] = qr_code_data_uri(self.object.code)
-        return context
 
 
 class TicketPdfView(LoginRequiredMixin, View):
@@ -675,6 +1036,14 @@ class TicketPdfView(LoginRequiredMixin, View):
                     pk=ticket.pk,
                 )
             return redirect("registration_access:my_ticket_detail", pk=ticket.pk)
+        registration = ticket.registration
+        if "groupe" in request.GET and registration.group_name:
+            group = self.get_queryset().filter(
+                registration__user_id=registration.user_id,
+                registration__event_id=registration.event_id,
+                registration__group_name=registration.group_name,
+            ).order_by("pk")
+            return ticket_pdf_response(*filter(ticket_is_ready_for_qr, group))
         return ticket_pdf_response(ticket)
 
 
@@ -716,23 +1085,39 @@ class AttendanceListView(CsvExportMixin, RegistrationAccessListView):
         "ticket",
         "ticket__registration",
         "ticket__registration__user",
-        "access_point",
+        "entry_point",
+        "entry_point__event__venue",
+        "exit_point",
+        "exit_point__event__venue",
     )
 
     def get_queryset(self):
         queryset = super().get_queryset()
         self.search_query = self.request.GET.get("q", "").strip()
         self.selected_state = self.request.GET.get("state", "")
+        self.selected_event = self.request.GET.get("event", "").strip()
 
         if self.search_query:
             search_filter = (
-                Q(access_point__name__icontains=self.search_query)
+                Q(entry_point__name__icontains=self.search_query)
+                | Q(exit_point__name__icontains=self.search_query)
+                | Q(entry_point__event__title__icontains=self.search_query)
+                | Q(entry_point__event__venue__address__icontains=self.search_query)
+                | Q(entry_point__event__venue__city__icontains=self.search_query)
                 | Q(ticket__code__icontains=self.search_query)
                 | Q(ticket__registration__user__first_name__icontains=self.search_query)
                 | Q(ticket__registration__user__last_name__icontains=self.search_query)
                 | Q(ticket__registration__user__email__icontains=self.search_query)
+                | Q(ticket__registration__guest_name__icontains=self.search_query)
             )
             queryset = queryset.filter(search_filter)
+
+        if self.selected_event.isdecimal():
+            queryset = queryset.filter(
+                ticket__registration__event_id=int(self.selected_event)
+            )
+        elif self.selected_event:
+            self.selected_event = ""
 
         if self.selected_state == "checked_in":
             queryset = queryset.filter(
@@ -764,8 +1149,11 @@ class AttendanceListView(CsvExportMixin, RegistrationAccessListView):
                 "Participant",
                 "E-mail",
                 "Événement",
-                "Point d’accès",
-                "Localisation",
+                "Lieu de l’événement",
+                "Point d’entrée",
+                "Lieu d’entrée",
+                "Point de sortie",
+                "Lieu de sortie",
                 "Entrée",
                 "Sortie",
                 "État",
@@ -773,12 +1161,14 @@ class AttendanceListView(CsvExportMixin, RegistrationAccessListView):
             (
                 (
                     attendance.ticket.code,
-                    attendance.ticket.registration.user.get_full_name()
-                    or attendance.ticket.registration.user.email,
+                    attendance.ticket.registration.participant_name,
                     attendance.ticket.registration.user.email,
-                    attendance.ticket.registration.event_id,
-                    attendance.access_point.name,
-                    attendance.access_point.location,
+                    attendance.entry_point.event.title,
+                    attendance.entry_point.site_location,
+                    attendance.entry_point.name,
+                    attendance.entry_point.location,
+                    attendance.exit_point.name if attendance.exit_point else "",
+                    attendance.exit_point.location if attendance.exit_point else "",
                     attendance.check_in.isoformat() if attendance.check_in else "",
                     attendance.check_out.isoformat() if attendance.check_out else "",
                     attendance_state(attendance),
@@ -789,10 +1179,19 @@ class AttendanceListView(CsvExportMixin, RegistrationAccessListView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        attendance_stats = Attendance.objects.all()
+        if self.selected_event:
+            attendance_stats = attendance_stats.filter(
+                ticket__registration__event_id=int(self.selected_event)
+            )
         context.update({
             "search_query": self.search_query,
             "selected_state": self.selected_state,
-            "attendance_stats": Attendance.objects.aggregate(
+            "selected_event": self.selected_event,
+            "events": Event.objects.filter(
+                pk__in=Registration.objects.values("event_id").distinct()
+            ).order_by("start_date", "title"),
+            "attendance_stats": attendance_stats.aggregate(
                 total=Count("pk"),
                 on_site=Count(
                     "pk",
@@ -805,6 +1204,8 @@ class AttendanceListView(CsvExportMixin, RegistrationAccessListView):
                 ),
             ),
         })
+        for attendance in context["attendances"]:
+            attendance.duration = duration_label(attendance.check_in, attendance.check_out)
         return context
 
 
@@ -823,17 +1224,24 @@ class AttendanceReportView(AdministratorRequiredMixin, TemplateView):
                 entered=Count("pk"),
                 exited=Count("pk", filter=Q(check_out__isnull=False)),
                 on_site=Count("pk", filter=Q(check_out__isnull=True)),
+                came=Count("ticket", distinct=True),
             )
         }
+        expected = dict(
+            Registration.objects.filter(status=Registration.STATUS_CONFIRMED)
+            .values_list("event_id")
+            .annotate(Count("pk"))
+        )
         events = list(Event.objects.order_by("start_date", "title"))
         event_ids = {event.pk for event in events}
         report_rows = [
             {
                 "event_id": event.pk,
                 "event_title": event.title,
+                "start_date": event.start_date,
                 **attendance_totals.pop(
                     event.pk,
-                    {"entered": 0, "exited": 0, "on_site": 0},
+                    {"entered": 0, "exited": 0, "on_site": 0, "came": 0},
                 ),
             }
             for event in events
@@ -847,6 +1255,13 @@ class AttendanceReportView(AdministratorRequiredMixin, TemplateView):
             for event_id, totals in sorted(attendance_totals.items())
             if event_id not in event_ids
         )
+        for row in report_rows:
+            row["expected"] = expected.get(row["event_id"], 0)
+            row["rate"] = min(
+                round(100 * row["came"] / row["expected"]) if row["expected"] else 0, 100
+            )
+        # Les événements avec du passage d'abord, l'ordre des dates ensuite.
+        report_rows.sort(key=lambda row: not row["entered"])
         context.update({
             "report_rows": report_rows,
             "report_totals": {
@@ -858,10 +1273,144 @@ class AttendanceReportView(AdministratorRequiredMixin, TemplateView):
         return context
 
 
+class AnomalyDashboardView(AdministratorRequiredMixin, TemplateView):
+    template_name = "registration_access/anomalies/list.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["analysis_feedback"] = self.request.session.pop(
+            "anomaly_analysis_feedback",
+            None,
+        )
+        context["scan_alerts"] = (
+            TicketScanAttempt.objects.filter(anomaly_score__gte=50)
+            .select_related(
+                "ticket__registration__user",
+                "entry_point",
+                "operator",
+                "reviewed_by",
+            )[:100]
+        )
+        context["payment_alerts"] = (
+            PaymentAttempt.objects.filter(anomaly_score__gte=50)
+            .select_related("registration__user", "reviewed_by")[:100]
+        )
+        for alert in context["scan_alerts"]:
+            alert.title = SCAN_REASON_LABELS.get(alert.reason, alert.get_outcome_display())
+        attach_events([alert.registration for alert in context["payment_alerts"]])
+        alerts = [*context["scan_alerts"], *context["payment_alerts"]]
+        context["alert_stats"] = {
+            "open": sum(alert.review_status == "open" for alert in alerts),
+            "urgent": sum(
+                alert.review_status == "open" and alert.anomaly_score >= 80
+                for alert in alerts
+            ),
+            "confirmed": sum(alert.review_status == "confirmed" for alert in alerts),
+            "dismissed": sum(alert.review_status == "dismissed" for alert in alerts),
+        }
+        return context
+
+
+class AnomalyAiAnalysisView(AdministratorRequiredMixin, View):
+    def post(self, request, source, pk):
+        model = {
+            "scan": TicketScanAttempt,
+            "payment": PaymentAttempt,
+        }.get(source)
+        if model is None:
+            raise Http404
+
+        alert = get_object_or_404(model, pk=pk, anomaly_score__gte=50)
+        feedback_level = "success"
+        feedback_message = "L’évaluation est enregistrée. La décision finale reste humaine."
+        try:
+            assessment = analyze_risk_alert(source, alert)
+        except ValidationError as error:
+            feedback_level = "error"
+            feedback_message = " ".join(error.messages)
+        except OpenAIError:
+            logger.exception(
+                "OpenRouter risk analysis failed for %s alert %s.",
+                source,
+                pk,
+            )
+            feedback_level = "error"
+            feedback_message = (
+                "L’évaluation n’a pas pu être produite. Le signal reste à examiner."
+            )
+        else:
+            alert.ai_score = assessment["score"]
+            alert.ai_summary = assessment["summary"]
+            alert.ai_model = settings.OPENROUTER_MODEL
+            alert.ai_analyzed_at = timezone.now()
+            alert.save(
+                update_fields=(
+                    "ai_score",
+                    "ai_summary",
+                    "ai_model",
+                    "ai_analyzed_at",
+                )
+            )
+        if request.headers.get("Accept") == "application/json":
+            return JsonResponse({
+                "ok": feedback_level == "success",
+                "score": alert.ai_score if feedback_level == "success" else None,
+                "message": (
+                    alert.ai_summary
+                    if feedback_level == "success"
+                    else feedback_message
+                ),
+            })
+        request.session["anomaly_analysis_feedback"] = {
+            "source": source,
+            "pk": alert.pk,
+            "level": feedback_level,
+            "message": feedback_message,
+        }
+        return redirect(
+            f"{reverse('registration_access:anomalies')}#anomaly-{source}-{alert.pk}"
+        )
+
+
+class AnomalyReviewView(AdministratorRequiredMixin, View):
+    def post(self, request, source, pk):
+        form = AnomalyReviewForm(request.POST)
+        if not form.is_valid():
+            messages.error(request, "Choisissez un résultat de vérification valide.")
+            return redirect("registration_access:anomalies")
+
+        model = {
+            "scan": TicketScanAttempt,
+            "payment": PaymentAttempt,
+        }.get(source)
+        if model is None:
+            raise Http404
+
+        alert = get_object_or_404(model, pk=pk, anomaly_score__gte=50)
+        alert.review_status = form.cleaned_data["review_status"]
+        alert.reviewed_by = request.user
+        alert.reviewed_at = timezone.now()
+        alert.save(
+            update_fields=("review_status", "reviewed_by", "reviewed_at")
+        )
+        messages.success(
+            request,
+            "La décision de vérification est enregistrée. Aucun participant n’est bloqué automatiquement par cette alerte.",
+        )
+        return redirect("registration_access:anomalies")
+
+
 class AttendanceDetailView(AdministratorRequiredMixin, DetailView):
     model = Attendance
     template_name = "registration_access/attendances/details.html"
     context_object_name = "attendance"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        attendance = self.object
+        attendance.duration = duration_label(attendance.check_in, attendance.check_out)
+        attach_events([attendance.ticket.registration])
+        return context
 
 
 class AttendanceCreateView(AdministratorRequiredMixin, CreateView):
@@ -913,22 +1462,77 @@ class AttendanceDeleteView(AdministratorRequiredMixin, DeleteView):
 
 
 class AttendanceCheckInView(AdministratorRequiredMixin, FormView):
+    """Porte connectée : caméra (réponse JSON) ou saisie manuelle (formulaire)."""
+
     template_name = "registration_access/attendances/check_in.html"
     form_class = CheckInForm
     success_url = reverse_lazy("registration_access:entity_list", kwargs={"entity": "attendances"})
 
+    @property
+    def from_camera(self):
+        return self.request.POST.get("source") == "camera"
+
     def form_valid(self, form):
+        if form.is_exit:
+            return self._check_out(form)
+        presented = form.cleaned_data["code"]
+        entry_point = form.cleaned_data["entry_point"]
+        code = presented
         try:
+            if self.from_camera and is_pdf_token(presented):
+                code = read_pdf_token(presented)
+                if self.request.POST.get("identity_refused"):
+                    raise PresentedCodeError(
+                        "La personne présente ne correspond pas au nom du billet.",
+                        code="identity_mismatch",
+                        ticket_code=code,
+                    )
+                if not form.cleaned_data["identity_checked"]:
+                    return self._identity_json(code, entry_point)
+            code = resolve_presented_code(
+                presented,
+                from_camera=self.from_camera,
+                identity_checked=form.cleaned_data["identity_checked"],
+            )
             attendance = check_in_ticket(
-                form.cleaned_data["code"],
-                form.cleaned_data["access_point"],
+                code,
+                entry_point,
+                operator=self.request.user,
             )
         except ValidationError as error:
-            form.add_error(None, error)
+            reason, detail = _refusal_reason(error)
+            if reason == "identity_required":
+                form.add_error("identity_checked", error.messages[0])
+                return self.form_invalid(form)
+            code = getattr(error, "ticket_code", "") or code
+            scan = record_ticket_scan_attempt(
+                code,
+                TicketScanAttempt.OUTCOME_REJECTED,
+                reason,
+                entry_point=entry_point,
+                operator=self.request.user,
+                detail=detail,
+            )
+            if self.from_camera:
+                return self._refused_json(scan, error)
+            # Un refus lié au QR n'est rattaché à aucun champ du formulaire.
+            form.add_error(None, error.messages)
             return self.form_invalid(form)
+
+        registration = attendance.ticket.registration
+        if self.from_camera:
+            return JsonResponse({
+                "accepted": True,
+                "name": registration.participant_name,
+                "category": attendance.ticket.get_category_display(),
+                "vip": attendance.ticket.category == Ticket.CATEGORY_VIP,
+                "group": registration.group_name,
+                "ticket": attendance.ticket.code,
+                "on_site": self._on_site(entry_point),
+            })
         messages.success(
             self.request,
-            f"Entrée enregistrée pour {attendance.ticket.registration.user}.",
+            f"Entrée enregistrée pour {registration.participant_name}.",
         )
         return HttpResponseRedirect(
             reverse_lazy(
@@ -937,20 +1541,184 @@ class AttendanceCheckInView(AdministratorRequiredMixin, FormView):
             )
         )
 
+    def _check_out(self, form):
+        """Sortie : pas de contrôle d'identité, la personne quitte les lieux."""
+        presented = form.cleaned_data["code"]
+        point = form.cleaned_data["entry_point"]
+        code = presented
+        try:
+            code = resolve_presented_code(
+                presented, from_camera=self.from_camera, identity_checked=True
+            )
+            attendance = check_out_ticket(code, point, operator=self.request.user)
+        except ValidationError as error:
+            reason, detail = _refusal_reason(error)
+            scan = record_ticket_scan_attempt(
+                getattr(error, "ticket_code", "") or code,
+                TicketScanAttempt.OUTCOME_REJECTED,
+                reason,
+                entry_point=point,
+                operator=self.request.user,
+                detail=detail,
+            )
+            if self.from_camera:
+                return self._refused_json(scan, error)
+            form.add_error(None, error.messages)
+            return self.form_invalid(form)
+
+        registration = attendance.ticket.registration
+        if self.from_camera:
+            minutes = int((attendance.check_out - attendance.check_in).total_seconds() // 60)
+            return JsonResponse({
+                "accepted": True,
+                "exit": True,
+                "name": registration.participant_name,
+                "group": registration.group_name,
+                "ticket": attendance.ticket.code,
+                "duration": (
+                    f"{minutes // 60} h {minutes % 60:02d}" if minutes >= 60 else f"{minutes} min"
+                ),
+                "on_site": self._on_site(point),
+            })
+        messages.success(
+            self.request, f"Sortie enregistrée pour {registration.participant_name}."
+        )
+        return redirect(
+            "registration_access:entity_detail", entity="attendances", pk=attendance.pk
+        )
+
+    @staticmethod
+    def _on_site(point):
+        return Attendance.objects.filter(
+            entry_point__event_id=point.event_id,
+            check_in__isnull=False,
+            check_out__isnull=True,
+        ).count()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["venue_plans"] = venue_plans()
+        return context
+
+    def form_invalid(self, form):
+        if self.from_camera:
+            return JsonResponse(
+                {
+                    "accepted": False,
+                    "reason": "form",
+                    "title": "Porte non configurée",
+                    "message": " ".join(
+                        message
+                        for errors in form.errors.values()
+                        for message in errors
+                    ),
+                },
+                status=400,
+            )
+        return super().form_invalid(form)
+
+    def _identity_json(self, code, entry_point):
+        """Billet PDF valable : l'équipe contrôle l'identité avant l'entrée."""
+        with transaction.atomic():
+            # Mêmes contrôles que l'entrée réelle, puis tout est annulé.
+            ticket = check_in_ticket(code, entry_point, operator=self.request.user).ticket
+            transaction.set_rollback(True)
+        return JsonResponse({
+            "verify": True,
+            "name": ticket.registration.participant_name,
+            "vip": ticket.category == Ticket.CATEGORY_VIP,
+            "group": ticket.registration.group_name,
+            "ticket": ticket.code,
+        })
+
+    def _refused_json(self, scan, error):
+        data = {
+            "accepted": False,
+            "reason": scan.reason,
+            "title": SCAN_REASON_LABELS.get(scan.reason, "Entrée refusée"),
+            "message": " ".join(error.messages),
+            "ticket": scan.ticket.code if scan.ticket else "",
+        }
+        if scan.anomaly_score >= 50:
+            data["analysis_url"] = reverse(
+                "registration_access:anomaly_ai_analysis",
+                args=["scan", scan.pk],
+            )
+            data["alert_url"] = (
+                f"{reverse('registration_access:anomalies')}#anomaly-scan-{scan.pk}"
+            )
+        return JsonResponse(data)
+
+
+def _refusal_reason(error):
+    """Code et détail d'un refus, y compris quand l'erreur vise un champ."""
+    if isinstance(error, PresentedCodeError):
+        return error.code, error.detail
+    if hasattr(error, "error_dict"):
+        for errors in error.error_dict.values():
+            for item in errors:
+                if item.code:
+                    return item.code, ""
+    return getattr(error, "code", None) or "validation_rejected", ""
+
 
 class AttendanceCheckOutView(AdministratorRequiredMixin, View):
+    template_name = "registration_access/attendances/check_out.html"
+
+    def get_attendance(self, pk):
+        return get_object_or_404(
+            Attendance.objects.select_related(
+                "ticket__registration",
+                "entry_point",
+            ),
+            pk=pk,
+            check_in__isnull=False,
+            check_out__isnull=True,
+        )
+
+    def render_form(self, request, attendance, form, status=200):
+        return render(
+            request,
+            self.template_name,
+            {
+                "attendance": attendance,
+                "form": form,
+                "duration": duration_label(attendance.check_in),
+            },
+            status=status,
+        )
+
+    def get(self, request, pk):
+        attendance = self.get_attendance(pk)
+        form = CheckOutForm(
+            event_id=attendance.ticket.registration.event_id,
+        )
+        return self.render_form(request, attendance, form)
+
     def post(self, request, pk):
+        attendance = self.get_attendance(pk)
+        form = CheckOutForm(
+            request.POST,
+            event_id=attendance.ticket.registration.event_id,
+        )
+        if not form.is_valid():
+            return self.render_form(request, attendance, form, status=400)
         try:
-            attendance = check_out_attendance(pk)
-        except ValidationError as error:
-            messages.error(request, error.message)
-        else:
-            messages.success(
-                request,
-                f"Sortie enregistrée pour {attendance.ticket.registration.user}.",
+            attendance = check_out_attendance(
+                pk,
+                form.cleaned_data["exit_point"],
             )
-        return HttpResponseRedirect(
-            reverse_lazy("registration_access:entity_list", kwargs={"entity": "attendances"})
+        except ValidationError as error:
+            form.add_error(None, error)
+            return self.render_form(request, attendance, form, status=400)
+        messages.success(
+            request,
+            f"Sortie enregistrée pour {attendance.ticket.registration.participant_name}.",
+        )
+        return redirect(
+            "registration_access:entity_detail",
+            entity="attendances",
+            pk=attendance.pk,
         )
 
 
@@ -959,31 +1727,31 @@ class AccessPointListView(RegistrationAccessListView):
     template_name = "registration_access/access_points/list.html"
     context_object_name = "access_points"
 
-    def get_queryset(self):
-        from events_program.models import Event
+    def get(self, request, *args, **kwargs):
+        # Le plan en 3D se met à jour tout seul.
+        if "plan" in request.GET:
+            return JsonResponse({"plans": venue_plans()})
+        return super().get(request, *args, **kwargs)
 
+    def get_queryset(self):
         queryset = super().get_queryset().annotate(
-            occupancy=Count(
-                "attendances",
+            active_visit_count=Count(
+                "entry_attendances",
                 filter=Q(
-                    attendances__check_in__isnull=False,
-                    attendances__check_out__isnull=True,
+                    entry_attendances__check_in__isnull=False,
+                    entry_attendances__check_out__isnull=True,
                 ),
             ),
-            event_name=Subquery(
-                Event.objects.filter(pk=OuterRef("event_id")).values("title")[:1]
-            ),
-        ).order_by("pk")
+        ).select_related("event__venue").order_by("pk")
         self.search_query = self.request.GET.get("q", "").strip()
         if self.search_query:
             search_filter = (
                 Q(name__icontains=self.search_query)
                 | Q(location__icontains=self.search_query)
-            )
-            search_filter |= Q(
-                event_id__in=Event.objects.filter(
-                    title__icontains=self.search_query
-                ).values("pk")
+                | Q(event__title__icontains=self.search_query)
+                | Q(event__location__icontains=self.search_query)
+                | Q(event__venue__address__icontains=self.search_query)
+                | Q(event__venue__city__icontains=self.search_query)
             )
             if self.search_query.isdecimal():
                 search_filter |= Q(event_id=int(self.search_query))
@@ -994,14 +1762,25 @@ class AccessPointListView(RegistrationAccessListView):
         context = super().get_context_data(**kwargs)
         context.update({
             "search_query": self.search_query,
+            "venue_plans": venue_plans(),
             "access_point_stats": AccessPoint.objects.aggregate(
-                total=Count("pk"),
-                capacity=Sum("capacity"),
+                # distinct : la jointure avec les présences répète les portes.
+                total=Count("pk", distinct=True),
+                entry_only=Count(
+                    "pk",
+                    distinct=True,
+                    filter=Q(direction=AccessPoint.DIRECTION_ENTRY),
+                ),
+                exit_only=Count(
+                    "pk",
+                    distinct=True,
+                    filter=Q(direction=AccessPoint.DIRECTION_EXIT),
+                ),
                 on_site=Count(
-                    "attendances",
+                    "entry_attendances",
                     filter=Q(
-                        attendances__check_in__isnull=False,
-                        attendances__check_out__isnull=True,
+                        entry_attendances__check_in__isnull=False,
+                        entry_attendances__check_out__isnull=True,
                     ),
                 ),
             ),
@@ -1015,24 +1794,27 @@ class AccessPointDetailView(AdministratorRequiredMixin, DetailView):
     context_object_name = "access_point"
 
     def get_context_data(self, **kwargs):
-        from events_program.models import Event
-
         context = super().get_context_data(**kwargs)
-        context["current_occupancy"] = self.object.current_occupancy
-        context["event_name"] = Event.objects.filter(
-            pk=self.object.event_id
-        ).values_list("title", flat=True).first()
+        context["active_visits"] = self.object.active_visits
+        context["venue_plans"] = venue_plans([self.object.event_id])
         return context
 
 
-class AccessPointCreateView(AdministratorRequiredMixin, CreateView):
+class AccessPointPlanMixin:
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["venue_plans"] = venue_plans()
+        return context
+
+
+class AccessPointCreateView(AccessPointPlanMixin, AdministratorRequiredMixin, CreateView):
     model = AccessPoint
     template_name = "registration_access/access_points/forms.html"
     form_class = AccessPointForm
     success_url = reverse_lazy("registration_access:entity_list", kwargs={"entity": "access-points"})
 
 
-class AccessPointUpdateView(AdministratorRequiredMixin, UpdateView):
+class AccessPointUpdateView(AccessPointPlanMixin, AdministratorRequiredMixin, UpdateView):
     model = AccessPoint
     template_name = "registration_access/access_points/forms.html"
     form_class = AccessPointForm
@@ -1046,7 +1828,10 @@ class AccessPointDeleteView(AdministratorRequiredMixin, DeleteView):
     success_url = reverse_lazy("registration_access:entity_list", kwargs={"entity": "access-points"})
 
     def form_valid(self, form):
-        if self.object.attendances.exists():
+        if (
+            self.object.entry_attendances.exists()
+            or self.object.exit_attendances.exists()
+        ):
             messages.error(
                 self.request,
                 "Ce point d’accès possède des présences liées et ne peut pas être supprimé.",
@@ -1107,7 +1892,7 @@ def module_home(request):
                 "hint": f"{confirmed} confirmée(s)",
                 "icon": "clipboard-list",
                 "tone": "blue",
-                "url": "/registration-access/registrations/",
+                "url": reverse("registration_access:entity_list", args=["registrations"]),
             },
             {
                 "label": "En attente",
@@ -1115,7 +1900,7 @@ def module_home(request):
                 "hint": "À traiter",
                 "icon": "clock",
                 "tone": "orange",
-                "url": "/registration-access/registrations/",
+                "url": reverse("registration_access:entity_list", args=["registrations"]),
             },
             {
                 "label": "Billets émis",
@@ -1123,7 +1908,7 @@ def module_home(request):
                 "hint": f"{used_tickets} utilisé(s)",
                 "icon": "ticket",
                 "tone": "teal",
-                "url": "/registration-access/tickets/",
+                "url": reverse("registration_access:entity_list", args=["tickets"]),
             },
             {
                 "label": "Présences",
@@ -1131,7 +1916,7 @@ def module_home(request):
                 "hint": f"{total_access_points} point(s) d'accès",
                 "icon": "users",
                 "tone": "green",
-                "url": "/registration-access/attendances/",
+                "url": reverse("registration_access:entity_list", args=["attendances"]),
             },
         ]
 
@@ -1161,6 +1946,8 @@ def module_home(request):
             Registration.STATUS_PENDING: "En attente",
             Registration.STATUS_CONFIRMED: "Confirmées",
             Registration.STATUS_CANCELLED: "Annulées",
+            Registration.STATUS_WAITLISTED: "Liste d’attente",
+            Registration.STATUS_OFFERED: "Place proposée",
         }
         status_data = [
             {"label": STATUS_LABELS.get(r["status"], r["status"]), "value": r["count"]}
@@ -1191,7 +1978,7 @@ def module_home(request):
                 "text": "Des demandes attendent votre validation.",
                 "icon": "clock",
                 "tone": "warning",
-                "url": "/registration-access/registrations/",
+                "url": reverse("registration_access:entity_list", args=["registrations"]),
             })
         cancelled = Registration.objects.filter(status=Registration.STATUS_CANCELLED).count()
         if cancelled > 0:
@@ -1200,14 +1987,14 @@ def module_home(request):
                 "text": "Des inscriptions ont été annulées.",
                 "icon": "x-circle",
                 "tone": "danger",
-                "url": "/registration-access/registrations/",
+                "url": reverse("registration_access:entity_list", args=["registrations"]),
             })
 
         # ---- Activité récente ----
-        recent_regs = (
+        recent_regs = attach_events(
             Registration.objects
             .select_related("user")
-            .order_by("-registration_date")[:8]
+            .order_by("-registration_date")[:6]
         )
         STATUS_ICONS = {
             Registration.STATUS_PENDING: ("clock", "orange"),
@@ -1218,18 +2005,25 @@ def module_home(request):
         for reg in recent_regs:
             icon, tone = STATUS_ICONS.get(reg.status, ("clipboard-list", "blue"))
             activities.append({
-                "text": f"Inscription — Événement #{reg.event_id}",
-                "meta": f"{reg.user.get_full_name() or reg.user.username} · {STATUS_LABELS.get(reg.status, reg.status)}",
+                "text": reg.participant_name,
+                "meta": f"{reg.event_title} · {reg.get_status_display()}",
                 "icon": icon,
                 "tone": tone,
                 "when": reg.registration_date,
-                "url": f"/registration-access/registrations/{reg.pk}/",
+                "url": reverse("registration_access:entity_detail", args=["registrations", reg.pk]),
             })
 
         dashboard = {
             "kpis": kpis,
             "alerts": alerts,
             "activities": activities,
+            "passages": latest_passages(),
+            "on_site": Attendance.objects.filter(
+                check_in__isnull=False, check_out__isnull=True
+            ).count(),
+            "open_alerts": TicketScanAttempt.objects.filter(
+                anomaly_score__gte=50, review_status="open"
+            ).count(),
             "charts": {
                 "evolution": evolution_data,
                 "status": status_data,
@@ -1246,6 +2040,9 @@ def module_home(request):
             "page_intro": MODULE["summary"],
             "is_administrator": is_administrator,
             "access_areas": access_areas,
+            "next_ticket": (
+                next_ticket_for(request.user) if request.user.is_authenticated else None
+            ),
             "dashboard": dashboard,
         },
     )

@@ -1,0 +1,10 @@
+<div class="ra-passage{% if attendance.check_in and not attendance.check_out %} ra-passage--live{% endif %}">
+  <span class="ra-passage__end">
+    <time{% if attendance.check_in %} datetime="{{ attendance.check_in|date:'c' }}"{% endif %}>{{ attendance.check_in|date:"H:i"|default:"--:--" }}</time>
+    <small>{{ attendance.entry_point.name }}</small>
+  </span>
+  <span class="ra-passage__line"><b>{% if attendance.check_in %}{{ attendance.duration }}{% else %}Attendu{% endif %}</b></span>
+  <span class="ra-passage__end">
+    {% if attendance.check_out %}<time datetime="{{ attendance.check_out|date:'c' }}">{{ attendance.check_out|date:"H:i" }}</time><small>{{ attendance.exit_point.name|default:"Sortie" }}</small>{% elif attendance.check_in %}<strong>Sur place</strong><small>depuis le {{ attendance.check_in|date:"j M" }}</small>{% else %}<strong>--:--</strong><small>Pas de sortie</small>{% endif %}
+  </span>
+</div>

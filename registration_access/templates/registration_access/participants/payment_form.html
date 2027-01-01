@@ -1,54 +1,61 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
+<section class="page-card ra-pay">
   <p class="eyebrow">Confirmation du billet</p>
-  <h1>{% if payment_required %}Paiement du billet{% else %}Confirmation du billet gratuit{% endif %}</h1>
-  <p class="page-intro">Événement {{ registration.event_id }} · {{ registration.get_ticket_type_display }}</p>
+  <h1>{% if payment_required %}{% if pay_group %}Paiement du groupe{% else %}Paiement du billet{% endif %}{% else %}Confirmation du billet gratuit{% endif %}</h1>
+  <p class="page-intro">{% if event %}{{ event.title }}{% else %}Événement {{ registration.event_id }}{% endif %} · {% if pay_group %}{{ registration.group_name }}{% else %}{{ registration.get_ticket_type_display }}{% endif %}</p>
   {% if registration.status == "offered" %}
     <p class="hint">Cette place vous est réservée jusqu’au {{ waitlist_offer_expires_at|date:"d/m/Y à H:i" }}.</p>
   {% endif %}
 
-  <dl class="detail-grid">
+  {% if can_pay_group %}
+  <nav class="pay-choice" aria-label="Choisir comment payer">
+    <a class="pay-choice__card" href="?groupe=1"{% if pay_group %} aria-current="true"{% endif %}>
+      <i data-lucide="users" aria-hidden="true"></i>
+      <strong>Tout le groupe</strong>
+      <span>{{ group_count }} billets en un seul paiement</span>
+      <b>{{ group_amount }} DT</b>
+    </a>
+    <a class="pay-choice__card" href="?"{% if not pay_group %} aria-current="true"{% endif %}>
+      <i data-lucide="ticket" aria-hidden="true"></i>
+      <strong>Ce billet seulement</strong>
+      <span>{{ registration.participant_name }}</span>
+      <b>{{ ticket_amount }} DT</b>
+    </a>
+  </nav>
+  {% endif %}
+
+  <dl class="ra-receipt">
     {% for ticket in tickets %}
-      <div class="detail-item"><dt class="detail-label">Billet {{ ticket.code }}</dt><dd class="detail-value">{{ ticket.price }} DT</dd></div>
+      <div><dt>Billet {{ ticket.code }}{% if pay_group %} · {{ ticket.registration.participant_name }}{% endif %}</dt><dd>{{ ticket.price }} DT</dd></div>
     {% endfor %}
-    <div class="detail-item"><dt class="detail-label">Total</dt><dd class="detail-value">{{ total_amount }} DT</dd></div>
+    <div class="ra-receipt__total"><dt>Total</dt><dd>{{ total_amount }} DT</dd></div>
+    {% if charge_amount %}
+      <div><dt>Équivalent facturé par Stripe</dt><dd>{{ charge_amount|floatformat:2 }} USD</dd></div>
+    {% endif %}
   </dl>
 
   {% if payment_required %}
-    <p class="hint">Les champs de carte servent à la démonstration ; leur contenu n’est ni transmis ni enregistré.</p>
+    {% if conversion_errors %}<p class="hint">{{ conversion_errors|join:", " }}</p>{% else %}<p class="hint">Stripe Checkout affichera et facturera l’équivalent en USD. Le tarif d’origine reste affiché en DT dans FannFlow. Taux fixe de démonstration : 1 DT = {{ exchange_rate|floatformat:2 }} USD; il ne suit pas le marché en temps réel.</p>{% endif %}
+    <p class="hint">Le paiement est hébergé par Stripe Checkout en mode test. Saisissez uniquement des données de test : aucune donnée de carte n’est enregistrée par FannFlow.</p>
+    {% if not stripe_test_configured %}
+      <p class="hint">Le paiement Stripe n’est pas encore configuré. L’équipe doit ajouter sa clé de test dans le fichier .env.</p>
+    {% endif %}
+    {% if not stripe_currency_configured %}
+      <p class="hint">Configure STRIPE_CURRENCY=usd dans le fichier .env pour envoyer le montant converti à Stripe.</p>
+    {% endif %}
   {% else %}
     <p class="page-intro">Le montant est nul : aucun paiement n’est requis pour confirmer ce billet.</p>
   {% endif %}
 
   <form class="ff-form app-form" method="post" autocomplete="off">
     {% csrf_token %}
-    {% if payment_required %}
-      <div class="detail-grid">
-        <div class="field">
-          <label for="cardholder-name">Nom du titulaire</label>
-          <input class="ff-input" id="cardholder-name" type="text" maxlength="100" autocomplete="off" required>
-        </div>
-        <div class="field">
-          <label for="card-number">Numéro de carte</label>
-          <input class="ff-input" id="card-number" type="text" inputmode="numeric" maxlength="32" placeholder="1234 5678 9012 3456" autocomplete="off" required>
-        </div>
-        <div class="field">
-          <label for="card-expiration">Date d’expiration</label>
-          <input class="ff-input" id="card-expiration" type="text" maxlength="7" placeholder="MM/AA" autocomplete="off" required>
-        </div>
-        <div class="field">
-          <label for="card-security-code">Cryptogramme visuel (CVV)</label>
-          <input class="ff-input" id="card-security-code" type="text" inputmode="numeric" maxlength="4" placeholder="123" autocomplete="off" required>
-        </div>
-      </div>
-    {% else %}
-      {{ form.as_p }}
-    {% endif %}
+    {{ form.non_field_errors }}
+    {% if not payment_required %}{{ form.as_p }}{% endif %}
     <div class="form-actions">
-      <button class="btn btn-primary" type="submit">{% if registration.status == "offered" and payment_required %}Accepter et payer{% elif registration.status == "offered" %}Accepter la place{% elif payment_required %}Simuler le paiement{% else %}Confirmer mon billet{% endif %}</button>
-      <a class="btn btn-secondary" href="{% url 'registration_access:my_tickets' %}">Retour à mes billets</a>
+      <button class="btn btn-primary btn-lg" type="submit">{% if registration.status == "offered" and payment_required %}Accepter la place et payer avec Stripe{% elif registration.status == "offered" %}Accepter la place{% elif pay_group %}Payer les {{ group_count }} billets avec Stripe{% elif payment_required %}Continuer vers Stripe Checkout{% else %}Confirmer mon billet gratuit{% endif %}</button>
+      <a class="btn btn-secondary btn-lg" href="{% url 'registration_access:my_tickets' %}">Retour à mes billets</a>
     </div>
   </form>
 </section>

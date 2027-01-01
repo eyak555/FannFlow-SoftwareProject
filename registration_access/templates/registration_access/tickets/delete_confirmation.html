@@ -1,10 +1,12 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
-  <p class="eyebrow">Action irréversible</p><h1>Supprimer ce billet ?</h1>
-  <p class="page-intro">Vous êtes sur le point de supprimer <strong>{{ ticket }}</strong>.</p>
-  <p class="placeholder-note">Les présences associées à ce billet seront également supprimées.</p>
+<section class="ra-notice ra-notice--danger">
+  <span class="ra-notice__icon" aria-hidden="true"><i data-lucide="trash-2" aria-hidden="true"></i></span>
+  <p class="eyebrow">Action irréversible</p>
+  <h1>Supprimer ce billet ?</h1>
+  <p>Vous êtes sur le point de supprimer <strong>{{ ticket }}</strong>.</p>
+  <p class="ra-notice__note"><i data-lucide="triangle-alert" aria-hidden="true"></i> Les présences associées à ce billet seront également supprimées.</p>
   <form class="form-actions" method="post">{% csrf_token %}<button class="btn btn-danger" type="submit">Oui, supprimer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'tickets' %}">Annuler</a></form>
 </section>
 {% endblock %}

@@ -1,14 +1,26 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card">
-  <header class="page-heading"><div><p class="eyebrow">Fiche présence</p><h1>{{ attendance }}</h1><p class="page-intro">Informations de passage du participant.</p></div>{% if not attendance.check_out and attendance.check_in %}<form method="post" action="{% url 'registration_access:attendance_check_out' attendance.pk %}">{% csrf_token %}<button class="btn btn-primary" type="submit">Enregistrer la sortie</button></form>{% endif %}</header>
-  <dl class="detail-grid">
-    <div class="detail-item"><dt class="detail-label">Billet</dt><dd class="detail-value">{{ attendance.ticket }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Entrée</dt><dd class="detail-value">{{ attendance.check_in|date:"d/m/Y H:i"|default:"—" }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Sortie</dt><dd class="detail-value">{{ attendance.check_out|date:"d/m/Y H:i"|default:"—" }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Point d’accès</dt><dd class="detail-value">{{ attendance.access_point.name }} — {{ attendance.access_point.location }}</dd></div>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Fiche présence</p>
+      <h1>{{ attendance.ticket.registration.participant_name }}</h1>
+      <p class="ra-head__lede">{{ attendance.ticket.registration.event_title }}</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:entity_list' 'attendances' %}"><i data-lucide="arrow-left" aria-hidden="true"></i> Présences</a>{% if attendance.check_in and not attendance.check_out %}<a class="btn btn-accent" href="{% url 'registration_access:attendance_check_out' attendance.pk %}"><i data-lucide="log-out" aria-hidden="true"></i> Enregistrer la sortie</a>{% endif %}</div>
+  </div>
+  <div class="ra-head__passage">{% include "registration_access/components/passage.html" %}</div>
+</header>
+
+<dl class="detail-grid ra-facts">
+    <div class="detail-item ra-facts__wide"><i data-lucide="building-2" aria-hidden="true"></i><dt class="detail-label">Lieu</dt><dd class="detail-value">{{ attendance.entry_point.site_location }}</dd></div>
+    <div class="detail-item"><i data-lucide="ticket" aria-hidden="true"></i><dt class="detail-label">Billet</dt><dd class="detail-value"><a href="{% url 'registration_access:entity_detail' 'tickets' attendance.ticket.pk %}">{{ attendance.ticket }}</a></dd></div>
+    <div class="detail-item"><i data-lucide="timer" aria-hidden="true"></i><dt class="detail-label">{% if attendance.check_out %}Durée de la visite{% else %}Sur place depuis{% endif %}</dt><dd class="detail-value">{{ attendance.duration|default:"Pas encore entré" }}</dd></div>
+    <div class="detail-item"><i data-lucide="log-in" aria-hidden="true"></i><dt class="detail-label">Entrée</dt><dd class="detail-value">{{ attendance.check_in|date:"d/m/Y H:i"|default:"Pas encore pointée" }}</dd></div>
+    <div class="detail-item"><i data-lucide="log-out" aria-hidden="true"></i><dt class="detail-label">Sortie</dt><dd class="detail-value">{{ attendance.check_out|date:"d/m/Y H:i"|default:"Pas encore enregistrée" }}</dd></div>
+    <div class="detail-item"><i data-lucide="door-open" aria-hidden="true"></i><dt class="detail-label">Point d’entrée</dt><dd class="detail-value">{{ attendance.entry_point.name }}{% if attendance.entry_point.location %}, {{ attendance.entry_point.location }}{% endif %}</dd></div>
+    <div class="detail-item"><i data-lucide="door-closed" aria-hidden="true"></i><dt class="detail-label">Point de sortie</dt><dd class="detail-value">{% if attendance.exit_point %}{{ attendance.exit_point.name }}{% if attendance.exit_point.location %}, {{ attendance.exit_point.location }}{% endif %}{% else %}Aucun pour le moment{% endif %}</dd></div>
   </dl>
-  <a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}">Retour aux présences</a>
-</section>
 {% endblock %}

@@ -1,35 +1,101 @@
 {% extends "core/base.html" %}
+{% load static %}
+
+{% block title %}Billet {{ ticket.code }} — FannFlow{% endblock %}
+
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'registration_access/css/experience.css' %}">
+{% endblock %}
 
 {% block content %}
-<section class="page-card">
-  <header class="page-heading"><div><p class="eyebrow">Fiche billet</p><h1>{{ ticket }}</h1><p class="page-intro">Détails du billet et de son détenteur.</p></div>{% if user.is_administrator %}<a class="btn btn-primary" href="{% url 'registration_access:entity_update' 'tickets' ticket.pk %}">Modifier le billet</a>{% endif %}</header>
-  <dl class="detail-grid">
-    <div class="detail-item"><dt class="detail-label">Code billet</dt><dd class="detail-value data">{{ ticket.code }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Inscription</dt><dd class="detail-value">{{ ticket.registration }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Catégorie</dt><dd class="detail-value">{{ ticket.get_category_display }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Prix</dt><dd class="detail-value">{{ ticket.price }} DT</dd></div>
-    <div class="detail-item"><dt class="detail-label">Statut</dt><dd class="detail-value"><span class="status-pill">{{ ticket.get_status_display }}</span></dd></div>
-  </dl>
-  {% if qr_code_image %}
-    <figure class="ticket-qr">
-      <img src="{{ qr_code_image }}" alt="Code QR du billet {{ ticket.code }}">
-      <figcaption>Présentez ce code à l’entrée de l’événement.</figcaption>
-    </figure>
-    <a class="btn btn-primary" href="{% url 'registration_access:ticket_pdf' ticket.pk %}">Télécharger le billet PDF</a>
-  {% elif ticket.status == "used" %}
-    <p class="ticket-qr-pending">Ce billet a déjà été utilisé. La réentrée n’est pas autorisée.</p>
-  {% elif ticket.status == "cancelled" or ticket.status == "refunded" %}
-    <p class="ticket-qr-pending">Ce billet n’est plus valide.</p>
-  {% else %}
-    <p class="ticket-qr-pending">Le QR sera disponible après confirmation de l’inscription et, si nécessaire, du paiement.</p>
+{% with registration=ticket.registration %}
+<section class="live-page" data-live-ticket data-live-url="?live=1" data-state="{{ live.state }}" data-step="{{ live.step }}" data-expires-in="{{ live.expires_in|default:0|stringformat:'s' }}">
+  <div class="pass-shadow">
+  <article class="pass{% if ticket.category == 'vip' %} pass--vip{% endif %}">
+    <div class="pass__main">
+      <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+      <span class="pass__orbit pass__orbit--two" aria-hidden="true"></span>
+      <header class="pass__top">
+        <span class="pass__brand">Fann<b>Flow</b></span>
+        <span class="pass__category">{% if ticket.category == 'vip' %}<i data-lucide="crown" aria-hidden="true"></i>{% endif %}{{ ticket.get_category_display }}</span>
+      </header>
+      <h1>{% if event %}{{ event.title }}{% else %}Événement {{ registration.event_id }}{% endif %}</h1>
+      <dl class="pass__facts">
+        <div class="pass__fact pass__fact--wide"><dt>Participant</dt><dd>{{ registration.participant_name }}</dd></div>
+        {% if event %}
+          <div class="pass__fact"><dt>Date</dt><dd>{{ event.start_date|date:"j F Y" }}</dd></div>
+          <div class="pass__fact"><dt>Heure</dt><dd>{{ event.start_date|date:"H:i" }}</dd></div>
+          <div class="pass__fact pass__fact--wide"><dt>Lieu</dt><dd>{{ event.venue.name|default:event.location }}</dd></div>
+        {% endif %}
+        <div class="pass__fact"><dt>Billet</dt><dd class="pass__code">{{ ticket.code }}</dd></div>
+        <div class="pass__fact"><dt>Prix</dt><dd>{% if ticket.price %}{{ ticket.price }} DT{% else %}Gratuit{% endif %}</dd></div>
+      </dl>
+      {% if registration.group_name %}<p class="pass__group"><i data-lucide="users" aria-hidden="true"></i> {{ registration.group_name }}</p>{% endif %}
+    </div>
+
+    <div class="pass__stub">
+      {% if live.qr %}
+        {% if live.state == "inside" %}<p class="live-inside"><i data-lucide="party-popper" aria-hidden="true"></i> <span><strong>Vous êtes à l’intérieur</strong> Présentez ce code pour sortir.</span></p>{% endif %}
+        <div class="live-qr">
+          <svg class="live-qr__ring" viewBox="0 0 260 260" aria-hidden="true">
+            <rect class="live-qr__track" x="4" y="4" width="252" height="252" rx="30" pathLength="100"/>
+            <rect class="live-qr__progress" data-live-progress x="4" y="4" width="252" height="252" rx="30" pathLength="100"/>
+          </svg>
+          <img data-live-image src="{{ qr_code_image }}" alt="Code QR en direct du billet {{ ticket.code }}">
+          <div class="live-qr__veil" data-live-veil hidden>
+            <i data-lucide="wifi-off" aria-hidden="true"></i>
+            <strong>Connexion perdue</strong>
+            <span>Présentez votre billet PDF et une pièce d’identité.</span>
+          </div>
+        </div>
+        <p class="live-badge"><span class="live-badge__dot" aria-hidden="true"></span> <span class="live-badge__online">En direct</span><span class="live-badge__offline">Hors connexion</span> · nouveau code dans <b data-live-seconds>{{ live.step }}</b> s</p>
+        {% if live.state == "ready" %}<p class="live-hint">Une capture d’écran ne fonctionne pas à l’entrée. Pas de réseau sur place ? Gardez le PDF avec une pièce d’identité.</p>{% endif %}
+      {% elif live.state == "invalid" %}
+        <div class="pass-state">
+          <i data-lucide="ticket-x" aria-hidden="true"></i>
+          <h2>Billet annulé</h2>
+          <p>Ce billet n’est plus valide.</p>
+        </div>
+      {% else %}
+        <div class="pass-state">
+          <i data-lucide="lock-keyhole" aria-hidden="true"></i>
+          <h2>Bientôt prêt</h2>
+          <p>Le QR sera disponible après confirmation de l’inscription et, si nécessaire, du paiement.</p>
+        </div>
+      {% endif %}
+    </div>
+  </article>
+  </div>
+
+  {% if group_total > 1 %}
+    <nav class="pass-pager" aria-label="Billets du groupe">
+      {% if previous_ticket %}<a class="btn btn-secondary" href="{% if is_owner %}{% url 'registration_access:my_ticket_detail' previous_ticket %}{% else %}{% url 'registration_access:entity_detail' 'tickets' previous_ticket %}{% endif %}"><i data-lucide="chevron-left" aria-hidden="true"></i> Précédent</a>{% else %}<span></span>{% endif %}
+      <strong>Billet {{ group_position }} sur {{ group_total }}</strong>
+      {% if next_ticket %}<a class="btn btn-secondary" href="{% if is_owner %}{% url 'registration_access:my_ticket_detail' next_ticket %}{% else %}{% url 'registration_access:entity_detail' 'tickets' next_ticket %}{% endif %}">Suivant <i data-lucide="chevron-right" aria-hidden="true"></i></a>{% else %}<span></span>{% endif %}
+    </nav>
   {% endif %}
-  {% if not user.is_administrator and ticket.status == "pending" and ticket.registration.status == "pending" and ticket.registration.payment_status == "pending" %}
-    <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' ticket.registration.pk %}">{% if ticket.price > 0 %}Continuer vers le paiement{% else %}Confirmer le billet gratuit{% endif %}</a>
-  {% endif %}
-  {% if user.is_administrator %}
-    <a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'tickets' %}">Retour aux billets</a>
-  {% else %}
-    <a class="btn btn-secondary" href="{% url 'registration_access:my_tickets' %}">Retour à mes billets</a>
-  {% endif %}
+
+  <div class="live-page__actions">
+    {% if is_owner and ticket.status == "pending" and registration.payment_status == "pending" %}
+      {% if registration.status == "pending" or registration.status == "offered" %}
+        <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' registration.pk %}">{% if ticket.price > 0 %}Continuer vers le paiement{% else %}Confirmer le billet gratuit{% endif %}</a>
+      {% endif %}
+    {% endif %}
+    {% if live.state == "ready" %}
+      <a class="btn btn-secondary" href="{% url 'registration_access:ticket_pdf' ticket.pk %}"><i data-lucide="download" aria-hidden="true"></i> Télécharger le billet PDF</a>
+      {% if group_total > 1 %}<a class="btn btn-secondary" href="{% url 'registration_access:ticket_pdf' ticket.pk %}?groupe=1"><i data-lucide="files" aria-hidden="true"></i> PDF de tout le groupe</a>{% endif %}
+    {% endif %}
+    {% if user.is_administrator %}
+      <a class="btn btn-secondary" href="{% url 'registration_access:entity_update' 'tickets' ticket.pk %}">Modifier le billet</a>
+      <a class="btn btn-ghost" href="{% url 'registration_access:entity_list' 'tickets' %}">Retour aux billets</a>
+    {% else %}
+      <a class="btn btn-ghost" href="{% url 'registration_access:my_tickets' %}">Retour à mes billets</a>
+    {% endif %}
+  </div>
 </section>
+{% endwith %}
+{% endblock %}
+
+{% block extra_js %}
+  <script src="{% static 'registration_access/js/live-ticket.js' %}" defer></script>
 {% endblock %}

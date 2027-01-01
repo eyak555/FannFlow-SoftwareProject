@@ -8,6 +8,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import AccessPoint, Attendance, Registration, Ticket
+from .models import TicketScanAttempt
+from .risk_detection import record_ticket_scan_attempt
 
 PROTOTYPE_TICKET_PRICE = Decimal("10.00")
 logger = logging.getLogger(__name__)
@@ -136,13 +138,18 @@ def ticket_status_for_registration(registration, ticket):
 def ticket_is_ready_for_qr(ticket):
     registration = ticket.registration
     return (
-        ticket.status == Ticket.STATUS_AVAILABLE
+        ticket.status in (Ticket.STATUS_AVAILABLE, Ticket.STATUS_USED)
         and registration.status == Registration.STATUS_CONFIRMED
         and (
             ticket.price == Decimal("0.00")
             or registration.payment_status == Registration.PAYMENT_PAID
         )
         and registration.payment_status != Registration.PAYMENT_REFUNDED
+        and not Attendance.objects.filter(
+            ticket=ticket,
+            check_in__isnull=False,
+            check_out__isnull=True,
+        ).exists()
     )
 
 
@@ -234,45 +241,58 @@ def confirm_participant_registration(registration_id, user):
 
 
 @transaction.atomic
-def check_in_ticket(code, access_point):
-    try:
-        locked_access_point = AccessPoint.objects.select_for_update().get(
-            pk=access_point.pk
-        )
-    except AccessPoint.DoesNotExist as exc:
-        raise ValidationError("Le point d’accès sélectionné n’existe plus.") from exc
-
+def check_in_ticket(code, entry_point, operator=None):
     try:
         ticket = Ticket.objects.select_for_update().select_related(
             "registration"
         ).get(code=code.strip().upper())
     except Ticket.DoesNotExist as exc:
-        raise ValidationError({"code": "Aucun billet ne correspond à ce code."}) from exc
-
-    if ticket.registration.event_id != locked_access_point.event_id:
-        raise ValidationError({
-            "access_point": "Ce billet concerne un autre événement que le point d’accès."
-        })
-    if not ticket_is_ready_for_qr(ticket):
         raise ValidationError(
-            "Ce billet n’est pas valide : l’inscription doit être confirmée et le paiement effectué."
-        )
-    if Attendance.objects.filter(ticket=ticket, check_in__isnull=False).exists():
-        raise ValidationError("Ce billet a déjà été utilisé ; la réentrée n’est pas autorisée.")
+            "Aucun billet ne correspond à ce code.",
+            code="unknown_ticket",
+        ) from exc
 
-    occupancy = Attendance.objects.filter(
-        access_point=locked_access_point,
+    try:
+        selected_point = AccessPoint.objects.select_for_update().get(
+            pk=entry_point.pk
+        )
+    except AccessPoint.DoesNotExist as exc:
+        raise ValidationError("Le point d’accès sélectionné n’existe plus.") from exc
+
+    if ticket.registration.event_id != selected_point.event_id:
+        raise ValidationError({
+        "entry_point": ValidationError(
+            "Ce billet concerne un autre événement que le point d’entrée.",
+            code="wrong_event",
+        )
+        })
+    if selected_point.direction == AccessPoint.DIRECTION_EXIT:
+        raise ValidationError(
+        {
+            "entry_point": ValidationError(
+                "Ce point d’accès est réservé aux sorties.",
+                code="wrong_direction",
+            )
+        }
+        )
+    if Attendance.objects.filter(
+        ticket=ticket,
         check_in__isnull=False,
         check_out__isnull=True,
-    ).count()
-    if occupancy >= locked_access_point.capacity:
+    ).exists():
         raise ValidationError(
-            "La capacité maximale de ce point d’accès est atteinte."
+        "Ce billet est déjà associé à une présence active.",
+        code="ticket_already_inside",
+        )
+    if not ticket_is_ready_for_qr(ticket):
+        raise ValidationError(
+        "Ce billet n’est pas valide pour une nouvelle entrée : l’inscription doit être confirmée et payée si nécessaire.",
+        code="ticket_not_ready",
         )
 
     attendance = Attendance(
         ticket=ticket,
-        access_point=locked_access_point,
+        entry_point=selected_point,
         check_in=timezone.now(),
     )
     try:
@@ -283,39 +303,102 @@ def check_in_ticket(code, access_point):
 
     ticket.status = Ticket.STATUS_USED
     ticket.save(update_fields=["status"])
+    record_ticket_scan_attempt(
+        code,
+        TicketScanAttempt.OUTCOME_ACCEPTED,
+        "entry_accepted",
+        entry_point=selected_point,
+        operator=operator,
+    )
     return attendance
 
 
 @transaction.atomic
-def check_out_attendance(attendance_id):
+def check_out_ticket(code, exit_point, operator=None):
+    """Sortie par scan : retrouve la visite en cours du billet présenté."""
+    ticket = Ticket.objects.select_related("registration").filter(
+        code=code.strip().upper()
+    ).first()
+    if ticket is None:
+        raise ValidationError(
+            "Aucun billet ne correspond à ce code.",
+            code="unknown_ticket",
+        )
+    if ticket.registration.event_id != exit_point.event_id:
+        raise ValidationError(
+            "Ce billet concerne un autre événement que cette porte.",
+            code="wrong_event",
+        )
+    if exit_point.direction == AccessPoint.DIRECTION_ENTRY:
+        raise ValidationError(
+            "Ce point d’accès est réservé aux entrées.",
+            code="wrong_direction",
+        )
+    attendance = Attendance.objects.filter(
+        ticket=ticket,
+        check_in__isnull=False,
+        check_out__isnull=True,
+    ).first()
+    if attendance is None:
+        raise ValidationError(
+            "Aucune entrée en cours pour ce billet : la personne n’est pas entrée "
+            "ou sa sortie est déjà enregistrée.",
+            code="not_inside",
+        )
+    attendance = check_out_attendance(attendance.pk, exit_point)
+    record_ticket_scan_attempt(
+        code,
+        TicketScanAttempt.OUTCOME_ACCEPTED,
+        "exit_accepted",
+        entry_point=exit_point,
+        operator=operator,
+    )
+    return attendance
+
+
+@transaction.atomic
+def check_out_attendance(attendance_id, exit_point):
     try:
-        attendance = Attendance.objects.select_for_update().select_related(
-            "access_point"
+        ticket_id = Attendance.objects.values_list(
+            "ticket_id",
+            flat=True,
         ).get(pk=attendance_id)
     except Attendance.DoesNotExist as exc:
         raise ValidationError("Cette présence n’existe plus.") from exc
 
-    AccessPoint.objects.select_for_update().get(pk=attendance.access_point_id)
+    Ticket.objects.select_for_update().get(pk=ticket_id)
+    try:
+        locked_exit_point = AccessPoint.objects.select_for_update().get(
+            pk=exit_point.pk
+        )
+    except AccessPoint.DoesNotExist as exc:
+        raise ValidationError("Le point de sortie sélectionné n’existe plus.") from exc
+    try:
+        attendance = Attendance.objects.select_for_update().select_related(
+            "ticket",
+            "ticket__registration",
+            "entry_point",
+        ).get(pk=attendance_id)
+    except Attendance.DoesNotExist as exc:
+        raise ValidationError("Cette présence n’existe plus.") from exc
     if not attendance.check_in:
         raise ValidationError("Aucune entrée n’est enregistrée pour cette présence.")
     if attendance.check_out:
         raise ValidationError("La sortie de ce participant est déjà enregistrée.")
 
+    attendance.exit_point = locked_exit_point
     attendance.check_out = timezone.now()
     attendance.full_clean()
-    attendance.save(update_fields=["check_out"])
+    attendance.save(update_fields=["exit_point", "check_out"])
     return attendance
 
 
 @transaction.atomic
 def save_attendance(attendance):
-    locked_access_point = AccessPoint.objects.select_for_update().get(
-        pk=attendance.access_point_id
-    )
+    ticket_id = attendance.ticket_id
     ticket = Ticket.objects.select_for_update().select_related(
         "registration"
-    ).get(pk=attendance.ticket_id)
-    attendance.access_point = locked_access_point
+    ).get(pk=ticket_id)
     attendance.ticket = ticket
     attendance.full_clean()
     attendance.save()

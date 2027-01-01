@@ -1,14 +1,102 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
+{% load static %}
+
+{% block title %}Porte connectée — FannFlow{% endblock %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
-  <p class="eyebrow">Contrôle des billets</p>
-  <h1>Enregistrer une entrée</h1>
-  <p class="page-intro">Saisissez le code du billet présenté et choisissez le point d’accès. Le billet doit être valide et la capacité disponible.</p>
-  <form class="ff-form app-form" method="post" novalidate>
-    {% csrf_token %}
-    {{ form.as_p }}
-    <div class="form-actions"><button class="btn btn-primary" type="submit">Valider l’entrée</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}">Annuler</a></div>
-  </form>
-</section>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+  <div>
+    <p class="eyebrow">Contrôle des billets</p>
+    <h1>Porte connectée</h1>
+    <p class="ra-head__lede">Choisissez une porte sur le plan, activez la caméra, puis scannez les entrées ou les sorties.</p>
+  </div>
+  <div class="ra-head__actions">
+    <a class="btn btn-outline-light" href="{% url 'registration_access:anomalies' %}"><i data-lucide="shield-check" aria-hidden="true"></i> Centre de vigilance</a>
+  </div>
+  </div>
+</header>
+
+<div class="gate" data-gate>
+  <section class="gate__stage" data-gate-stage data-mode="idle" aria-label="Lecture des billets">
+    <video data-gate-video playsinline muted></video>
+    <canvas data-gate-canvas hidden></canvas>
+
+    <div class="gate__plan" data-gate-plan></div>
+    <div class="gate__idle" data-gate-idle>
+      <div class="gate__idle-top">
+        <span class="gate__icon"><i data-lucide="scan-line" aria-hidden="true"></i></span>
+        <h2 data-gate-title>Prêt à accueillir</h2>
+      </div>
+      <p data-gate-hint role="status">Choisissez l’événement pour voir ses portes.</p>
+      <button class="btn gate__start" type="button" data-gate-start><i data-lucide="camera" aria-hidden="true"></i> Activer la caméra</button>
+      <label class="gate__image"><input type="file" accept="image/*" data-gate-image> Pas de caméra ? Lire une image du billet</label>
+    </div>
+
+    <div class="gate__frame" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i></div>
+    <p class="gate__live"><span class="live-badge__dot" aria-hidden="true"></span> <span data-gate-point></span></p>
+
+    <div class="gate__result" data-gate-result role="status" aria-live="assertive" hidden>
+      <span class="gate__mark" aria-hidden="true">
+        <svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/><path class="gate__check" d="M15 27l8 8 15-17"/><path class="gate__cross" d="M17 17l18 18M35 17L17 35"/><path class="gate__id" d="M13 18h26v17H13zM29 24h6M29 29h6M20 25.5m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16 31.5c1-2.5 7-2.5 8 0"/></svg>
+      </span>
+      <p class="gate__kicker" data-result-kicker></p>
+      <h2 data-result-title></h2>
+      <p class="gate__message" data-result-message></p>
+      <div class="gate__analysis" data-result-analysis hidden>
+        <strong><i data-lucide="sparkles" aria-hidden="true"></i> Analyse IA</strong>
+        <p data-result-analysis-text></p>
+      </div>
+      <div class="gate__verify" data-result-verify hidden>
+        <button class="btn gate__confirm" type="button" data-verify-yes>Identité vérifiée, laisser entrer</button>
+        <button class="btn gate__deny" type="button" data-verify-no>Mauvaise personne</button>
+      </div>
+      <button class="btn gate__next" type="button" data-result-next>Billet suivant</button>
+    </div>
+  </section>
+
+  <aside class="gate__side">
+    <section class="page-card gate__panel">
+      <h2>Configurer la porte</h2>
+      <form class="ff-form app-form" method="post" novalidate data-gate-form>
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <fieldset class="gate__passage">
+          <legend class="visually-hidden">Sens du passage</legend>
+          <label><input type="radio" name="passage" value="entry"{% if form.passage.value != "exit" %} checked{% endif %}><span><i data-lucide="log-in" aria-hidden="true"></i> Entrée</span></label>
+          <label><input type="radio" name="passage" value="exit"{% if form.passage.value == "exit" %} checked{% endif %}><span><i data-lucide="log-out" aria-hidden="true"></i> Sortie</span></label>
+        </fieldset>
+        <div class="field">{{ form.event.label_tag }}{{ form.event }}{{ form.event.errors }}</div>
+        <div class="field">{{ form.entry_point.label_tag }}{{ form.entry_point }}{{ form.entry_point.errors }}</div>
+        <details class="gate__manual"{% if form.is_bound %} open{% endif %}>
+          <summary>Saisir un numéro à la main</summary>
+          <p>En secours, si le téléphone du participant ne fonctionne pas.</p>
+          <div class="field">{{ form.code.label_tag }}{{ form.code }}{{ form.code.errors }}</div>
+          <label class="gate__identity" data-entry-only for="{{ form.identity_checked.id_for_label }}">{{ form.identity_checked }} <span>{{ form.identity_checked.label }}</span></label>
+          {{ form.identity_checked.errors }}
+          <button class="btn btn-secondary" type="submit" data-manual-submit>Valider l’entrée</button>
+        </details>
+      </form>
+    </section>
+
+    <section class="page-card gate__panel" aria-label="Passages de la session">
+      <div class="gate__counts">
+        <div><strong data-count-accepted>0</strong><span>acceptés</span></div>
+        <div class="gate__count--refused"><strong data-count-refused>0</strong><span>refusés</span></div>
+        <div class="gate__count--inside"><strong data-count-inside>–</strong><span>sur place</span></div>
+      </div>
+      <ol class="gate__feed" data-gate-feed><li class="gate__feed-empty">Les passages apparaîtront ici.</li></ol>
+    </section>
+  </aside>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+  <script src="{% static 'registration_access/js/operations.js' %}" defer></script>
+  <script src="{% static 'registration_access/vendor/jsQR.js' %}" defer></script>
+  {{ venue_plans|json_script:"venue-plans" }}
+  <script src="{% static 'registration_access/vendor/three.min.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/venue-plan.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/gate.js' %}" defer></script>
 {% endblock %}

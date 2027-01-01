@@ -1,0 +1,99 @@
+{% extends "registration_access/base_module.html" %}
+
+{% block content %}
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Suivi des opérations</p>
+      <h1>Centre de vigilance</h1>
+      <p class="ra-head__lede">L’IA explique chaque situation inhabituelle. Votre équipe garde la décision.</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-accent" href="{% url 'registration_access:attendance_check_in' %}"><i data-lucide="scan-line" aria-hidden="true"></i> Porte connectée</a></div>
+  </div>
+  <div class="ra-stats" aria-label="Résumé des signalements">
+    <div class="ra-stat ra-stat--amber"><i data-lucide="shield-alert" aria-hidden="true"></i><strong>{{ alert_stats.open }}</strong><span>À vérifier</span></div>
+    <div class="ra-stat ra-stat--red"><i data-lucide="flame" aria-hidden="true"></i><strong>{{ alert_stats.urgent }}</strong><span>Priorité haute</span></div>
+    <div class="ra-stat ra-stat--teal"><i data-lucide="shield-check" aria-hidden="true"></i><strong>{{ alert_stats.confirmed }}</strong><span>Anomalies confirmées</span></div>
+    <div class="ra-stat"><i data-lucide="thumbs-up" aria-hidden="true"></i><strong>{{ alert_stats.dismissed }}</strong><span>Faux positifs</span></div>
+  </div>
+</header>
+
+<div class="ra-alerts">
+  <section aria-labelledby="scan-alerts-title">
+    <header class="ra-section"><h2 id="scan-alerts-title">Contrôle des accès</h2><p>Scans refusés ou réutilisations inhabituelles</p></header>
+    {% for alert in scan_alerts %}
+      <article class="ra-alert ra-alert--{% if alert.review_status != 'open' %}closed{% elif alert.anomaly_score >= 80 %}high{% else %}medium{% endif %}" id="anomaly-scan-{{ alert.pk }}">
+        <div class="ra-ring ra-alert__score" style="--value: {{ alert.anomaly_score }}" role="img" aria-label="Priorité {{ alert.anomaly_score }} sur 100"><strong>{{ alert.anomaly_score }}</strong></div>
+        <div class="ra-alert__body">
+          <h3>{{ alert.title }}</h3>
+          <p class="ra-alert__meta"><span><i data-lucide="ticket" aria-hidden="true"></i> {% if alert.ticket %}{{ alert.ticket.code }}, {{ alert.ticket.registration.participant_name }}{% else %}Code inconnu{% endif %}</span><span><i data-lucide="door-open" aria-hidden="true"></i> {{ alert.entry_point.name|default:"Porte inconnue" }}</span><span><i data-lucide="clock" aria-hidden="true"></i> {{ alert.created_at|date:"j M, H:i" }}</span></p>
+          <ul>{% for reason in alert.anomaly_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+          {% if alert.ai_analyzed_at %}
+            <div class="ra-ai">
+              <p><strong><i data-lucide="sparkles" aria-hidden="true"></i> Lecture de l’IA</strong><span>Indice de priorité : {{ alert.ai_score }}/100</span></p>
+              <p>{{ alert.ai_summary }}</p>
+              <small>Évalué le {{ alert.ai_analyzed_at|date:"d/m/Y H:i" }}</small>
+            </div>
+          {% endif %}
+          {% if analysis_feedback.source == "scan" and analysis_feedback.pk == alert.pk %}
+            <div class="message message--{{ analysis_feedback.level }}" role="{% if analysis_feedback.level == 'error' %}alert{% else %}status{% endif %}">{{ analysis_feedback.message }}</div>
+          {% endif %}
+        </div>
+        <div class="ra-alert__actions">
+          {% if alert.review_status == "open" %}
+            <form method="post" action="{% url 'registration_access:anomaly_ai_analysis' 'scan' alert.pk %}">{% csrf_token %}<button class="btn btn-primary btn-sm" type="submit"><i data-lucide="sparkles" aria-hidden="true"></i> {% if alert.ai_analyzed_at %}Actualiser l’évaluation{% else %}Évaluer ce signal{% endif %}</button></form>
+            <form class="ra-alert__decision" method="post" action="{% url 'registration_access:anomaly_review' 'scan' alert.pk %}">
+              {% csrf_token %}
+              <button class="btn btn-secondary btn-sm" name="review_status" value="confirmed">Confirmer</button>
+              <button class="btn btn-ghost btn-sm" name="review_status" value="dismissed">Faux positif</button>
+            </form>
+          {% else %}
+            <p class="ra-alert__closed"><i data-lucide="circle-check" aria-hidden="true"></i> <span>{{ alert.get_review_status_display }}{% if alert.reviewed_by %}<small>par {{ alert.reviewed_by }}</small>{% endif %}</span></p>
+          {% endif %}
+        </div>
+      </article>
+    {% empty %}
+      <div class="registration-empty ra-calm"><span aria-hidden="true"><i data-lucide="shield-check" aria-hidden="true"></i></span><h2>Aucune alerte de scan</h2><p>Les contrôles aux portes se passent normalement.</p></div>
+    {% endfor %}
+  </section>
+
+  <section aria-labelledby="payment-alerts-title">
+    <header class="ra-section"><h2 id="payment-alerts-title">Suivi des paiements</h2><p>Échecs répétés, sessions expirées ou incohérences de paiement</p></header>
+    {% for alert in payment_alerts %}
+      <article class="ra-alert ra-alert--{% if alert.review_status != 'open' %}closed{% elif alert.anomaly_score >= 80 %}high{% else %}medium{% endif %}" id="anomaly-payment-{{ alert.pk }}">
+        <div class="ra-ring ra-alert__score" style="--value: {{ alert.anomaly_score }}" role="img" aria-label="Priorité {{ alert.anomaly_score }} sur 100"><strong>{{ alert.anomaly_score }}</strong></div>
+        <div class="ra-alert__body">
+          <h3>Paiement : {{ alert.get_status_display }}</h3>
+          <p class="ra-alert__meta"><span><i data-lucide="user" aria-hidden="true"></i> {{ alert.registration.participant_name }}</span><span><i data-lucide="calendar" aria-hidden="true"></i> {{ alert.registration.event_title }}</span><span><i data-lucide="banknote" aria-hidden="true"></i> {{ alert.amount|floatformat:2 }} {{ alert.currency|upper }}{% if alert.charge_amount %}, facturé {{ alert.charge_amount|floatformat:2 }} {{ alert.charge_currency|upper }} (taux {{ alert.exchange_rate }}){% endif %}</span><span><i data-lucide="clock" aria-hidden="true"></i> {{ alert.created_at|date:"j M, H:i" }}</span></p>
+          <ul>{% for reason in alert.anomaly_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+          {% if alert.ai_analyzed_at %}
+            <div class="ra-ai">
+              <p><strong><i data-lucide="sparkles" aria-hidden="true"></i> Lecture de l’IA</strong><span>Indice de priorité : {{ alert.ai_score }}/100</span></p>
+              <p>{{ alert.ai_summary }}</p>
+              <small>Évalué le {{ alert.ai_analyzed_at|date:"d/m/Y H:i" }}</small>
+            </div>
+          {% endif %}
+          {% if analysis_feedback.source == "payment" and analysis_feedback.pk == alert.pk %}
+            <div class="message message--{{ analysis_feedback.level }}" role="{% if analysis_feedback.level == 'error' %}alert{% else %}status{% endif %}">{{ analysis_feedback.message }}</div>
+          {% endif %}
+        </div>
+        <div class="ra-alert__actions">
+          {% if alert.review_status == "open" %}
+            <form method="post" action="{% url 'registration_access:anomaly_ai_analysis' 'payment' alert.pk %}">{% csrf_token %}<button class="btn btn-primary btn-sm" type="submit"><i data-lucide="sparkles" aria-hidden="true"></i> {% if alert.ai_analyzed_at %}Actualiser l’évaluation{% else %}Évaluer ce signal{% endif %}</button></form>
+            <form class="ra-alert__decision" method="post" action="{% url 'registration_access:anomaly_review' 'payment' alert.pk %}">
+              {% csrf_token %}
+              <button class="btn btn-secondary btn-sm" name="review_status" value="confirmed">Confirmer</button>
+              <button class="btn btn-ghost btn-sm" name="review_status" value="dismissed">Faux positif</button>
+            </form>
+          {% else %}
+            <p class="ra-alert__closed"><i data-lucide="circle-check" aria-hidden="true"></i> <span>{{ alert.get_review_status_display }}{% if alert.reviewed_by %}<small>par {{ alert.reviewed_by }}</small>{% endif %}</span></p>
+          {% endif %}
+        </div>
+      </article>
+    {% empty %}
+      <div class="registration-empty ra-calm"><span aria-hidden="true"><i data-lucide="shield-check" aria-hidden="true"></i></span><h2>Aucune alerte de paiement</h2><p>Aucun paiement ne demande de vérification.</p></div>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

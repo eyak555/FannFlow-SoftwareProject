@@ -1,19 +1,41 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card">
-  <header class="page-heading">
-    <div><p class="eyebrow">Fiche inscription</p><h1>{{ registration }}</h1><p class="page-intro">Informations de l’inscription et du paiement.</p></div>
-    {% if user.is_administrator %}<a class="btn btn-primary" href="{% url 'registration_access:entity_update' 'registrations' registration.pk %}">Modifier l’inscription</a>{% endif %}
-  </header>
-  <dl class="detail-grid">
-    <div class="detail-item"><dt class="detail-label">Participant</dt><dd class="detail-value">{{ registration.user.get_full_name|default:registration.user.email }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Événement</dt><dd class="detail-value">{{ registration.event_id }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Date d’inscription</dt><dd class="detail-value">{{ registration.registration_date|date:"d/m/Y H:i" }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Type de billet</dt><dd class="detail-value">{{ registration.ticket_type }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Statut</dt><dd class="detail-value"><span class="status-pill">{{ registration.get_status_display }}</span></dd></div>
-    <div class="detail-item"><dt class="detail-label">Paiement</dt><dd class="detail-value">{{ registration.get_payment_status_display }}</dd></div>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Fiche inscription</p>
+      <h1>{{ registration.participant_name }}</h1>
+      <p class="ra-head__lede">{{ registration.event_title }}{% if registration.event %}, {{ registration.event.start_date|date:"j F Y à H:i" }}{% endif %}</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:entity_list' 'registrations' %}"><i data-lucide="arrow-left" aria-hidden="true"></i> Inscriptions</a><a class="btn btn-accent" href="{% url 'registration_access:entity_update' 'registrations' registration.pk %}"><i data-lucide="pencil" aria-hidden="true"></i> Modifier</a></div>
+  </div>
+  {% include "registration_access/components/journey.html" with steps=journey %}
+</header>
+
+<div class="ra-split">
+  <dl class="detail-grid ra-facts">
+    <div class="detail-item"><i data-lucide="calendar-plus" aria-hidden="true"></i><dt class="detail-label">Date d’inscription</dt><dd class="detail-value">{{ registration.registration_date|date:"d/m/Y H:i" }}</dd></div>
+    <div class="detail-item"><i data-lucide="mail" aria-hidden="true"></i><dt class="detail-label">Contact</dt><dd class="detail-value">{{ registration.guest_email|default:registration.user.email }}</dd></div>
+    <div class="detail-item"><i data-lucide="crown" aria-hidden="true"></i><dt class="detail-label">Type de billet</dt><dd class="detail-value">{{ registration.get_ticket_type_display }}</dd></div>
+    <div class="detail-item"><i data-lucide="credit-card" aria-hidden="true"></i><dt class="detail-label">Paiement</dt><dd class="detail-value">{{ registration.get_payment_status_display }}</dd></div>
+    <div class="detail-item"><i data-lucide="badge-check" aria-hidden="true"></i><dt class="detail-label">Statut</dt><dd class="detail-value">{{ registration.get_status_display }}</dd></div>
+{% if registration.group_name %}<div class="detail-item"><i data-lucide="users" aria-hidden="true"></i><dt class="detail-label">Groupe</dt><dd class="detail-value">{{ registration.group_name }}, inscrit par {{ registration.user }}</dd></div>{% endif %}
   </dl>
-  <a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'registrations' %}">Retour aux inscriptions</a>
-</section>
+  <section class="ra-split__side" aria-label="Billets de cette inscription">
+    {% for ticket in registration.tickets.all %}
+      <article class="mini-pass{% if ticket.category == 'vip' %} mini-pass--vip{% endif %} mini-pass--{{ ticket.status }}">
+        <a class="mini-pass__link" href="{% url 'registration_access:entity_detail' 'tickets' ticket.pk %}">
+          <span class="mini-pass__head"><span class="mini-pass__category">{{ ticket.get_category_display }}</span><span class="mini-pass__status">{{ ticket.get_status_display }}</span></span>
+          <strong class="mini-pass__title">{{ registration.event_title }}</strong>
+          <span class="mini-pass__name">{{ registration.participant_name }}</span>
+          <span class="mini-pass__foot"><span>{% if ticket.price %}{{ ticket.price }} DT{% else %}Gratuit{% endif %}</span><span class="mini-pass__code">{{ ticket.code }}</span></span>
+        </a>
+      </article>
+    {% empty %}
+      <div class="registration-empty ra-calm"><span aria-hidden="true"><i data-lucide="ticket" aria-hidden="true"></i></span><h2>Aucun billet</h2><p>Aucun billet n’est encore lié à cette inscription.</p></div>
+    {% endfor %}
+  </section>
+</div>
 {% endblock %}

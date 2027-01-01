@@ -3,9 +3,17 @@ from decimal import Decimal
 from django import forms
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from django.utils.formats import date_format
 
 from core.forms import FannFlowFormMixin, FannFlowModelForm
-from .models import AccessPoint, Attendance, Registration, Ticket
+from events_program.models import Event
+from .models import (
+    AccessPoint,
+    Attendance,
+    Registration,
+    Ticket,
+    event_site_location,
+)
 from .services import event_registration_count
 
 
@@ -40,7 +48,10 @@ class RegistrationForm(FannFlowModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["event_id"].widget.attrs["min"] = 1
+        self.fields["event_id"].widget = forms.Select(
+            attrs={"class": "ff-input"},
+            choices=event_id_choices(self.instance.event_id),
+        )
         internal_statuses = {
             Registration.STATUS_WAITLISTED,
             Registration.STATUS_OFFERED,
@@ -124,6 +135,17 @@ class RegistrationForm(FannFlowModelForm):
         return cleaned_data
 
 
+def event_id_choices(current=None):
+    """Le nom des événements plutôt que leur numéro à recopier."""
+    choices = [
+        (event.pk, access_point_event_label(event))
+        for event in Event.objects.order_by("start_date", "title")
+    ]
+    if current and current not in dict(choices):
+        choices.append((current, f"Événement {current}"))
+    return [("", "Choisissez un événement"), *choices]
+
+
 class ParticipantRegistrationForm(FannFlowModelForm):
     join_waitlist = forms.BooleanField(
         required=False,
@@ -164,6 +186,24 @@ class ParticipantRegistrationForm(FannFlowModelForm):
             },
         )
         self.fields["event_id"].label_from_instance = event_registration_label
+        # Sert à l'aperçu du billet pendant le choix.
+        self.fields["event_id"].widget = DataAttributeSelect(
+            {
+                str(event.pk): {
+                    "data-title": event.title,
+                    "data-date": date_format(
+                        timezone.localtime(event.start_date), "j F Y, H:i"
+                    ),
+                    "data-place": event_site_location(event),
+                    "data-access": event.age_requirement_display,
+                    "data-standard": price_label(event.ticket_price),
+                    "data-vip": price_label(event.vip_ticket_price),
+                }
+                for event in self.fields["event_id"].queryset.select_related("venue")
+            },
+            attrs={"class": "ff-input"},
+        )
+        self.fields["event_id"].widget.choices = self.fields["event_id"].choices
 
     def clean_event_id(self):
         event = self.cleaned_data["event_id"]
@@ -180,17 +220,21 @@ class ParticipantRegistrationForm(FannFlowModelForm):
         return event.pk
 
 
+def price_label(price):
+    return f"{price} DT" if price else "Gratuit"
+
+
 def event_registration_label(event):
     start_date = timezone.localtime(event.start_date).strftime("%d/%m/%Y")
-    standard_price = "Gratuit" if event.ticket_price == 0 else f"{event.ticket_price} DT"
-    vip_price = "Gratuit" if event.vip_ticket_price == 0 else f"{event.vip_ticket_price} DT"
+    standard_price = price_label(event.ticket_price)
+    vip_price = price_label(event.vip_ticket_price)
     return (
         f"{event.title} — {start_date} · "
         f"Standard : {standard_price} · VIP : {vip_price}"
     )
 
 
-class PrototypePaymentForm(forms.Form):
+class StripeCheckoutForm(forms.Form):
     pass
 
 
@@ -220,6 +264,16 @@ class TicketForm(FannFlowModelForm):
     class Meta:
         model = Ticket
         fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        titles = dict(Event.objects.values_list("pk", "title"))
+        field = self.fields["registration"]
+        field.queryset = field.queryset.select_related("user")
+        field.label_from_instance = lambda registration: (
+            f"{registration.participant_name} — "
+            f"{titles.get(registration.event_id, f'Événement {registration.event_id}')}"
+        )
 
     def clean(self):
         cleaned_data = super().clean()
@@ -278,17 +332,188 @@ class AttendanceForm(FannFlowModelForm):
         datetime_format = "%Y-%m-%dT%H:%M"
         for field_name in ("check_in", "check_out"):
             self.fields[field_name].input_formats = [datetime_format]
+        ticket_field = self.fields["ticket"]
+        ticket_field.queryset = ticket_field.queryset.select_related("registration__user")
+        ticket_field.label_from_instance = lambda ticket: (
+            f"{ticket.code} — {ticket.registration.participant_name}"
+        )
+        self.fields["entry_point"].queryset = AccessPoint.objects.order_by(
+            "event_id",
+            "name",
+        )
+        self.fields["exit_point"].queryset = AccessPoint.objects.order_by(
+            "event_id",
+            "name",
+        )
+
+
+class DataAttributeSelect(forms.Select):
+    def __init__(self, option_attributes, *args, **kwargs):
+        self.option_attributes = option_attributes
+        super().__init__(*args, **kwargs)
+
+    def create_option(
+        self,
+        name,
+        value,
+        label,
+        selected,
+        index,
+        subindex=None,
+        attrs=None,
+    ):
+        option = super().create_option(
+            name,
+            value,
+            label,
+            selected,
+            index,
+            subindex=subindex,
+            attrs=attrs,
+        )
+        option["attrs"].update(self.option_attributes.get(str(value), {}))
+        return option
 
 
 class CheckInForm(FannFlowFormMixin, forms.Form):
+    PASSAGE_ENTRY = "entry"
+    PASSAGE_EXIT = "exit"
+
+    passage = forms.ChoiceField(
+        choices=((PASSAGE_ENTRY, "Entrée"), (PASSAGE_EXIT, "Sortie")),
+        required=False,
+        widget=forms.RadioSelect,
+    )
+    event = forms.ModelChoiceField(
+        label="Événement",
+        queryset=Event.objects.none(),
+        empty_label="Choisissez un événement",
+        error_messages={
+            "required": "Veuillez choisir l’événement du contrôle.",
+            "invalid_choice": "Choisissez un événement valide.",
+        },
+    )
+    entry_point = forms.ModelChoiceField(
+        label="Porte",
+        queryset=AccessPoint.objects.none(),
+        empty_label="Choisissez une porte",
+        error_messages={
+            "required": "Veuillez choisir la porte utilisée.",
+            "invalid_choice": "Choisissez un point d’entrée de cet événement.",
+        },
+    )
     code = forms.CharField(
         label="Code billet",
         max_length=255,
         widget=forms.TextInput(attrs={"autocomplete": "off", "autofocus": True}),
     )
-    access_point = forms.ModelChoiceField(
-        label="Point d’accès",
-        queryset=AccessPoint.objects.all(),
+    identity_checked = forms.BooleanField(
+        label="J’ai vérifié l’identité du participant",
+        required=False,
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.is_exit = self.is_bound and self.data.get("passage") == self.PASSAGE_EXIT
+        self.fields["passage"].initial = self.PASSAGE_ENTRY
+        if self.is_exit:
+            self.fields["entry_point"].error_messages["invalid_choice"] = (
+                "Choisissez un point de sortie de cet événement."
+            )
+        # La page affiche toutes les portes ; l'envoi n'accepte que le bon sens.
+        directions = [direction for direction, _ in AccessPoint.DIRECTION_CHOICES]
+        if self.is_bound:
+            directions.remove(
+                AccessPoint.DIRECTION_ENTRY if self.is_exit else AccessPoint.DIRECTION_EXIT
+            )
+        entry_points = AccessPoint.objects.filter(
+            direction__in=directions
+        ).select_related("event").order_by("event__start_date", "event__title", "name")
+        self.fields["event"].queryset = Event.objects.filter(
+            access_points__isnull=False
+        ).distinct().order_by("start_date", "title")
+        self.fields["event"].empty_label = "Choisissez un événement"
+        self.fields["event"].label_from_instance = access_point_event_label
+        self.fields["event"].widget.attrs["data-access-event-select"] = "true"
+
+        selected_event_id = (
+            self.data.get("event", "")
+            if self.is_bound
+            else self.initial.get("event", "")
+        )
+        if self.is_bound:
+            if str(selected_event_id).isdecimal():
+                entry_points = entry_points.filter(event_id=int(selected_event_id))
+            else:
+                entry_points = entry_points.none()
+        self.fields["entry_point"].queryset = entry_points
+        self.fields["entry_point"].label_from_instance = access_point_choice_label
+        point_event_ids = {
+            str(point.pk): {
+                "data-event-id": str(point.event_id),
+                "data-direction": point.direction,
+            }
+            for point in AccessPoint.objects.only("pk", "event_id", "direction")
+        }
+        point_widget = self.fields["entry_point"].widget
+        self.fields["entry_point"].widget = DataAttributeSelect(
+            point_event_ids,
+            attrs=point_widget.attrs.copy(),
+        )
+        self.fields["entry_point"].widget.choices = (
+            self.fields["entry_point"].choices
+        )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        event = cleaned_data.get("event")
+        entry_point = cleaned_data.get("entry_point")
+        if event and entry_point and entry_point.event_id != event.pk:
+            self.add_error(
+                "entry_point",
+                "Le point d’entrée doit appartenir à l’événement sélectionné.",
+            )
+        return cleaned_data
+
+
+class CheckOutForm(FannFlowFormMixin, forms.Form):
+    exit_point = forms.ModelChoiceField(
+        label="Point de sortie",
+        queryset=AccessPoint.objects.none(),
+        error_messages={
+            "required": "Veuillez choisir le point où la sortie a été enregistrée.",
+            "invalid_choice": "Choisissez un point de sortie valide pour cet événement.",
+        },
+    )
+
+    def __init__(self, *args, event_id, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["exit_point"].queryset = AccessPoint.objects.filter(
+            event_id=event_id,
+        ).exclude(
+            direction=AccessPoint.DIRECTION_ENTRY,
+        ).order_by("name")
+
+
+class RegistrationAssistantForm(FannFlowFormMixin, forms.Form):
+    topic = forms.ChoiceField(
+        label="Sujet",
+        choices=(
+            ("registration", "Demander une inscription"),
+            ("pending", "Comprendre un statut en attente"),
+            ("payment", "Comprendre le paiement avec Stripe"),
+            ("qr", "Utiliser le QR code et enregistrer une sortie"),
+            ("waitlist", "Comprendre la liste d’attente"),
+        ),
+    )
+
+
+class AnomalyReviewForm(FannFlowFormMixin, forms.Form):
+    review_status = forms.ChoiceField(
+        choices=(
+            ("confirmed", "Anomalie confirmée"),
+            ("dismissed", "Faux positif"),
+        ),
     )
 
 
@@ -297,26 +522,65 @@ def access_point_event_label(event):
     return f"{event.title} — {start_date}"
 
 
+def access_point_choice_label(access_point):
+    return " — ".join(
+        part
+        for part in (access_point.name, access_point.location)
+        if part
+    )
+
+
 class AccessPointForm(FannFlowModelForm):
+    event_site_location = forms.CharField(
+        label="Lieu de l’événement",
+        required=False,
+        disabled=True,
+        help_text="Adresse et ville reprises automatiquement de l’événement.",
+    )
+
     class Meta:
         model = AccessPoint
-        fields = "__all__"
+        fields = ("event", "event_site_location", "name", "location", "direction", "plan_angle")
+        widgets = {"plan_angle": forms.HiddenInput()}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        from events_program.models import Event
-
-        self.fields["event_id"] = forms.ModelChoiceField(
-            queryset=Event.objects.order_by("start_date", "title"),
-            label="Événement",
-            empty_label="Choisissez un événement",
-            error_messages={
-                "required": "Veuillez choisir un événement.",
-                "invalid_choice": "Choisissez un événement valide.",
-            },
+        events = list(
+            Event.objects.select_related("venue").order_by("start_date", "title")
         )
-        self.fields["event_id"].label_from_instance = access_point_event_label
-        self.fields["capacity"].widget.attrs["min"] = 1
-
-    def clean_event_id(self):
-        return self.cleaned_data["event_id"].pk
+        event_locations = {
+            str(event.pk): event_site_location(event)
+            for event in events
+        }
+        self.event_locations = event_locations
+        self.fields["event"].queryset = Event.objects.filter(
+            pk__in=[event.pk for event in events]
+        )
+        self.fields["event"].empty_label = "Choisissez un événement"
+        self.fields["event"].label_from_instance = access_point_event_label
+        event_widget = self.fields["event"].widget
+        self.fields["event"].widget = DataAttributeSelect(
+            {
+                event_id: {"data-site-location": location}
+                for event_id, location in event_locations.items()
+            },
+            attrs={**event_widget.attrs, "data-site-location-select": "true"},
+        )
+        self.fields["event"].widget.choices = self.fields["event"].choices
+        selected_event_id = (
+            self.data.get("event", "")
+            if self.is_bound
+            else self.initial.get(
+                "event",
+                self.instance.event_id if self.instance.pk else "",
+            )
+        )
+        self.fields["event_site_location"].initial = event_locations.get(
+            str(selected_event_id),
+            "",
+        )
+        self.fields["location"].required = False
+        self.fields["location"].label = "Repère sur le site"
+        self.order_fields(
+            ("event", "event_site_location", "name", "location", "direction", "plan_angle")
+        )

@@ -253,3 +253,18 @@ DEFAULT_FROM_EMAIL = os.environ.get(
     "noreply@fannflow.local",
 )
 SITE_URL = os.environ.get("SITE_URL", "http://127.0.0.1:8000")
+
+STRIPE_SECRET_KEY = os.environ.get("STRIPE_SECRET_KEY", "").strip()
+STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+STRIPE_CURRENCY = os.environ.get("STRIPE_CURRENCY", "usd").strip().lower()
+TND_TO_USD_RATE = os.environ.get("TND_TO_USD_RATE", "0.32").strip()
+SCAN_FINGERPRINT_KEY = (
+    os.environ.get("SCAN_FINGERPRINT_KEY", "").strip() or SECRET_KEY
+)
+
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_MODEL = os.environ.get(
+    "OPENROUTER_MODEL",
+    "nvidia/nemotron-3.5-lightning:free",
+).strip()

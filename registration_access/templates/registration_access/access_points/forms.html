@@ -1,10 +1,28 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
+{% load static %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
+<section class="page-card ra-plain">
   <p class="eyebrow">Accès aux événements</p>
   <h1>{% if object %}Modifier le point d’accès{% else %}Nouveau point d’accès{% endif %}</h1>
-  <p class="page-intro">{% if object %}Mettez à jour les informations de cet accès.{% else %}Renseignez les informations du point d’accès à ajouter.{% endif %} Sélectionnez l’événement à partir de son nom.</p>
-  <form class="ff-form app-form" method="post" novalidate>{% csrf_token %}{{ form.as_p }}<div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'access-points' %}">Annuler</a></div></form>
+  <p class="page-intro">{% if object %}Mettez à jour les informations de ce poste de contrôle.{% else %}Ajoutez une porte ou un poste de scan réellement utilisé pour l’événement.{% endif %} Le lieu principal est repris automatiquement de l’événement ; indiquez seulement le repère précis sur le site.</p>
+  <form class="ff-form app-form" method="post" novalidate data-bound="{{ form.is_bound|yesno:'true,false' }}">{% csrf_token %}
+    <div class="plan3d-form">
+      <div>{% include "registration_access/components/form_fields.html" %}</div>
+      <section class="plan3d" data-plan="form" data-plan-point="{{ object.pk|default:0 }}" aria-label="Position de la porte sur le plan">
+        <div class="plan3d__view" data-plan-canvas></div>
+        <label class="plan3d__slider">Position : <strong data-plan-side></strong><input type="range" min="0" max="359" step="1" data-plan-slider></label>
+        <p class="plan3d__help">Cliquez sur le mur de la salle pour placer la porte.</p>
+      </section>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'access-points' %}">Annuler</a></div></form>
 </section>
+{% endblock %}
+
+{% block extra_js %}
+  <script src="{% static 'registration_access/js/operations.js' %}" defer></script>
+  {{ venue_plans|json_script:"venue-plans" }}
+  <script src="{% static 'registration_access/vendor/three.min.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/venue-plan.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/access-points.js' %}" defer></script>
 {% endblock %}

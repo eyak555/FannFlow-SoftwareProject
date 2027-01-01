@@ -1,5 +1,13 @@
 from django.contrib import admin
-from .models import AccessPoint, Attendance, Registration, Ticket
+from .models import (
+    AccessPoint,
+    Attendance,
+    PaymentAttempt,
+    Registration,
+    StripeWebhookEvent,
+    Ticket,
+    TicketScanAttempt,
+)
 
 
 @admin.register(Registration)
@@ -23,13 +31,43 @@ class TicketAdmin(admin.ModelAdmin):
 
 @admin.register(Attendance)
 class AttendanceAdmin(admin.ModelAdmin):
-    list_display = ("id", "ticket", "access_point", "check_in", "check_out")
-    list_filter = ("access_point",)
-    search_fields = ("access_point__name", "ticket__code")
+    list_display = ("id", "ticket", "entry_point", "exit_point", "check_in", "check_out")
+    list_filter = ("entry_point", "exit_point")
+    search_fields = ("entry_point__name", "exit_point__name", "ticket__code")
 
 
 @admin.register(AccessPoint)
 class AccessPointAdmin(admin.ModelAdmin):
-    list_display = ("id", "name", "event_id", "location", "capacity")
-    list_filter = ("event_id",)
-    search_fields = ("name", "location")
+    list_display = ("id", "name", "event", "location", "direction")
+    list_filter = ("event",)
+    search_fields = ("name", "location", "event__title", "event__venue__address")
+
+
+@admin.register(TicketScanAttempt)
+class TicketScanAttemptAdmin(admin.ModelAdmin):
+    list_display = ("created_at", "ticket", "outcome", "reason", "anomaly_score", "review_status")
+    list_filter = ("outcome", "review_status")
+    readonly_fields = [field.name for field in TicketScanAttempt._meta.fields]
+
+
+@admin.register(PaymentAttempt)
+class PaymentAttemptAdmin(admin.ModelAdmin):
+    list_display = (
+        "created_at",
+        "registration",
+        "amount",
+        "currency",
+        "charge_amount",
+        "charge_currency",
+        "status",
+        "anomaly_score",
+        "review_status",
+    )
+    list_filter = ("status", "review_status", "currency")
+    readonly_fields = [field.name for field in PaymentAttempt._meta.fields]
+
+
+@admin.register(StripeWebhookEvent)
+class StripeWebhookEventAdmin(admin.ModelAdmin):
+    list_display = ("received_at", "event_type", "payment_attempt", "processed_at")
+    readonly_fields = [field.name for field in StripeWebhookEvent._meta.fields]

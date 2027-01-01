@@ -1,16 +1,21 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
-  <p class="eyebrow">Gestion des billets</p>
-  <h1>{% if object %}Modifier le billet{% else %}Nouveau billet{% endif %}</h1>
-  <p class="page-intro">{% if object %}Mettez à jour les informations du billet. Le prix est défini par l’administration dans ce prototype ; le paiement en ligne sera intégré au Sprint 2.{% else %}Renseignez les informations du billet à émettre.{% endif %}</p>
+<section class="ra-form">
+  <header class="ra-form__aside">
+    <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+    <span class="ra-form__icon" aria-hidden="true"><i data-lucide="ticket" aria-hidden="true"></i></span>
+    <p class="eyebrow">Gestion des billets</p>
+    <h1>{% if object %}Modifier le billet{% else %}Nouveau billet{% endif %}</h1>
+    <p>{% if object %}{{ object.registration.participant_name }}{% else %}Émettez un billet pour une inscription existante.{% endif %}</p>
+    <ul class="ra-tips"><li><i data-lucide="check" aria-hidden="true"></i> <span>Un billet payant devient disponible après le paiement.</span></li><li><i data-lucide="check" aria-hidden="true"></i> <span>Le statut « Utilisé » est donné par le scan à l’entrée.</span></li><li><i data-lucide="check" aria-hidden="true"></i> <span>Un billet déjà utilisé ne se modifie plus.</span></li></ul>
+  </header>
   <form class="ff-form app-form" method="post" novalidate>
     {% csrf_token %}
     {% if object %}
-      <p class="field"><label for="ticket-code">Code billet</label><input class="ff-input data" id="ticket-code" value="{{ object.code }}" readonly></p>
+      <div class="ra-field ra-field--code"><label for="ticket-code">Code billet</label><input class="ff-input data" id="ticket-code" value="{{ object.code }}" readonly></div>
     {% endif %}
-    {{ form.as_p }}
+    {% include "registration_access/components/form_fields.html" %}
     <div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'tickets' %}">Annuler</a></div>
   </form>
 </section>

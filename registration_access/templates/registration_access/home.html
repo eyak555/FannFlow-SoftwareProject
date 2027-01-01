@@ -1,8 +1,9 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 {% load static %}
 
 {% block extra_css %}
   <link rel="stylesheet" href="{% static 'registration_access/css/home.css' %}">
+  {{ block.super }}
 {% endblock %}
 
 {% block content %}
@@ -10,37 +11,34 @@
 {% if is_administrator and dashboard %}
   {% with d=dashboard %}
 
-  {# ===== En-tête ===== #}
-  <header class="adm-head">
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
     <div>
-      <p class="adm-head__date"><i data-lucide="calendar" aria-hidden="true"></i> {% now "l j F Y" %}</p>
+      <p class="eyebrow">{% now "l j F Y" %}</p>
       <h1>Tableau de bord</h1>
-      <p class="adm-head__lead"><strong>Registration &amp; Access.</strong> Gérez les inscriptions, billets, présences et points d'accès.</p>
+      <p class="ra-head__lede">Registration &amp; Access : inscriptions, billets, présences et points d’accès.</p>
     </div>
-    <div class="adm-head__actions">
-      <a class="btn btn-ghost" href="{% url 'registration_access:entity_list' 'registrations' %}">
-        <i data-lucide="list" aria-hidden="true"></i> Inscriptions
-      </a>
-      <a class="btn btn-primary" href="{% url 'registration_access:entity_create' 'registrations' %}">
-        <i data-lucide="plus" aria-hidden="true"></i> Nouvelle inscription
-      </a>
-    </div>
-  </header>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:entity_create' 'registrations' %}"><i data-lucide="plus" aria-hidden="true"></i> Nouvelle inscription</a><a class="btn btn-accent" href="{% url 'registration_access:attendance_check_in' %}"><i data-lucide="scan-line" aria-hidden="true"></i> Ouvrir la porte connectée</a></div>
+  </div>
+  <div class="ra-stats" aria-label="Indicateurs clés">
+    {% for kpi in d.kpis %}<a class="ra-stat ra-stat--{{ kpi.tone }}" href="{{ kpi.url }}"><i data-lucide="{{ kpi.icon }}" aria-hidden="true"></i><strong>{{ kpi.value }}</strong><span>{{ kpi.label }}</span><small>{{ kpi.hint }}</small></a>{% endfor %}
+  </div>
+</header>
 
-  {# ===== KPI ===== #}
-  <section class="adm-kpis" aria-label="Indicateurs clés">
-    {% for kpi in d.kpis %}
-      <a class="adm-kpi" href="{{ kpi.url }}">
-        <div class="adm-kpi__top">
-          <span class="icon-badge icon-badge--sm icon-badge--{{ kpi.tone }}">
-            <i data-lucide="{{ kpi.icon }}" aria-hidden="true"></i>
-          </span>
-          <span class="adm-kpi__label">{{ kpi.label }}</span>
-        </div>
-        <strong class="adm-kpi__value">{{ kpi.value }}</strong>
-        <span class="adm-kpi__hint">{{ kpi.hint }}</span>
-      </a>
-    {% endfor %}
+  <section class="vigilance-feature" aria-labelledby="vigilance-feature-title">
+    <span class="vigilance-feature__icon" aria-hidden="true">
+      <i data-lucide="shield-check"></i>
+    </span>
+    <div class="vigilance-feature__copy">
+      <p class="eyebrow">Suivi des opérations</p>
+      <h2 id="vigilance-feature-title">Centre de vigilance</h2>
+      <p>Repérez les situations inhabituelles lors des scans et des paiements. Les évaluations aident votre équipe à prioriser les vérifications ; les décisions restent entre vos mains.</p>
+    </div>
+    <a class="btn btn-primary btn-lg vigilance-feature__action" href="{% url 'registration_access:anomalies' %}">
+      Consulter les signalements{% if d.open_alerts %} ({{ d.open_alerts }}){% endif %}
+      <i data-lucide="arrow-right" aria-hidden="true"></i>
+    </a>
   </section>
 
   <div class="dash-grid">
@@ -91,7 +89,7 @@
     </section>
 
     {# ===== Répartition statuts ===== #}
-    <section class="panel span-4" aria-labelledby="chart-status-title">
+    <section class="panel span-6" aria-labelledby="chart-status-title">
       <div class="panel__head">
         <div>
           <h2 id="chart-status-title">Statut des inscriptions</h2>
@@ -102,11 +100,11 @@
     </section>
 
     {# ===== Billets par catégorie ===== #}
-    <section class="panel span-4" aria-labelledby="chart-tickets-title">
+    <section class="panel span-6" aria-labelledby="chart-tickets-title">
       <div class="panel__head">
         <div>
           <h2 id="chart-tickets-title">Billets par catégorie</h2>
-          <p>Standard, VIP et Groupe</p>
+          <p>Standard et VIP</p>
         </div>
       </div>
       {% include "core/components/chart.html" with chart_id="chart-tickets" type="bar" data=d.charts.ticket_categories label="Billets par catégorie" size="sm" empty="Aucun billet émis." %}
@@ -146,38 +144,24 @@
       {% endif %}
     </section>
 
-    {# ===== Actions rapides ===== #}
-    <div class="span-5" style="display:grid;gap:20px;align-content:start">
-      <section class="panel" aria-labelledby="quick-title">
+    {# ===== Passages aux portes ===== #}
+    <div class="span-5 ra-column">
+      <section class="panel ra-live" aria-labelledby="passages-title">
         <div class="panel__head">
-          <div><h2 id="quick-title">Actions rapides</h2></div>
+          <div><h2 id="passages-title">Aux portes</h2><p><span class="live-badge__dot" aria-hidden="true"></span> {{ d.on_site }} personne{{ d.on_site|pluralize }} sur place</p></div>
+          <a class="panel__link" href="{% url 'registration_access:entity_list' 'attendances' %}">Présences <i data-lucide="arrow-right" aria-hidden="true"></i></a>
         </div>
-        <div class="quick-grid">
-          <a class="quick-action" href="{% url 'registration_access:entity_list' 'registrations' %}">
-            <span class="icon-badge icon-badge--sm icon-badge--blue"><i data-lucide="clipboard-list" aria-hidden="true"></i></span>
-            Inscriptions
-          </a>
-          <a class="quick-action" href="{% url 'registration_access:entity_create' 'registrations' %}">
-            <span class="icon-badge icon-badge--sm icon-badge--teal"><i data-lucide="plus-circle" aria-hidden="true"></i></span>
-            Nouvelle inscription
-          </a>
-          <a class="quick-action" href="{% url 'registration_access:entity_list' 'tickets' %}">
-            <span class="icon-badge icon-badge--sm icon-badge--orange"><i data-lucide="ticket" aria-hidden="true"></i></span>
-            Billets
-          </a>
-          <a class="quick-action" href="{% url 'registration_access:attendance_check_in' %}">
-            <span class="icon-badge icon-badge--sm icon-badge--green"><i data-lucide="scan-line" aria-hidden="true"></i></span>
-            Contrôle d'entrée
-          </a>
-          <a class="quick-action" href="{% url 'registration_access:entity_list' 'attendances' %}">
-            <span class="icon-badge icon-badge--sm"><i data-lucide="users" aria-hidden="true"></i></span>
-            Présences
-          </a>
-          <a class="quick-action" href="{% url 'registration_access:entity_list' 'access-points' %}">
-            <span class="icon-badge icon-badge--sm icon-badge--red"><i data-lucide="map-pin" aria-hidden="true"></i></span>
-            Points d'accès
-          </a>
-        </div>
+        {% if d.passages %}
+        <ul class="list-clean">
+          {% for passage in d.passages %}
+            <li><a class="ra-live__row" href="{% url 'registration_access:entity_detail' 'attendances' passage.item.pk %}">
+              <span class="ra-live__way ra-live__way--{{ passage.kind }}">{% if passage.kind == "in" %}<i data-lucide="log-in" aria-hidden="true"></i>{% else %}<i data-lucide="log-out" aria-hidden="true"></i>{% endif %}</span>
+              <span><strong>{{ passage.item.ticket.registration.participant_name }}</strong><small>{% if passage.kind == "in" %}Entrée{% else %}Sortie{% endif %}{% if passage.door %} · {{ passage.door }}{% endif %}</small></span>
+              <time datetime="{{ passage.when|date:'c' }}">{{ passage.when|date:"H:i" }}</time>
+            </a></li>
+          {% endfor %}
+        </ul>
+        {% else %}<div class="state state--compact"><h3>Aucun passage</h3><p>Les entrées et sorties scannées apparaîtront ici.</p></div>{% endif %}
       </section>
 
       {# ===== Gestion rapide modules ===== #}
@@ -192,10 +176,7 @@
           {% for area in access_areas %}
             <div class="ra-module-row">
               <span class="ra-module-icon ra-module-icon--{{ area.icon }}">
-                {% if area.icon == "registration" %}◎
-                {% elif area.icon == "ticket" %}◇
-                {% elif area.icon == "attendance" %}✓
-                {% else %}⌖{% endif %}
+                {% if area.icon == "registration" %}<i data-lucide="clipboard-list" aria-hidden="true"></i>{% elif area.icon == "ticket" %}<i data-lucide="ticket" aria-hidden="true"></i>{% elif area.icon == "attendance" %}<i data-lucide="footprints" aria-hidden="true"></i>{% else %}<i data-lucide="map-pin" aria-hidden="true"></i>{% endif %}
               </span>
               <span class="ra-module-info">
                 <strong>{{ area.title }}</strong>
@@ -230,7 +211,7 @@
       <div class="access-hero__actions">
         {% if user.is_authenticated %}
           <a class="btn btn-primary" href="{% url 'registration_access:registration_request' %}">M'inscrire à un événement</a>
-          <a class="btn btn-secondary" href="{% url 'registration_access:my_registrations' %}">Mes inscriptions</a>
+          <a class="btn btn-secondary" href="{% url 'registration_access:registration_request' %}?groupe=1">Inscrire un groupe</a>
         {% else %}
           <a class="btn btn-primary" href="{% url 'users_teams:register' %}">Créer un compte participant</a>
           <a class="btn btn-secondary" href="{% url 'users_teams:login' %}">Se connecter</a>
@@ -255,26 +236,28 @@
     <header class="section-heading access-section-heading">
       <div>
         <p class="eyebrow">Votre espace</p>
-        <h2 id="access-areas-title">Vos inscriptions et billets</h2>
-        <p class="access-section-intro">Confirmez un billet gratuit ou simulez le paiement d'un billet payant. Aucun débit réel n'est effectué ; le paiement en ligne sera intégré au Sprint 2.</p>
+        <h2 id="access-areas-title">{% if next_ticket %}Votre prochaine sortie{% else %}Vos inscriptions et billets{% endif %}</h2>
+        <p class="access-section-intro">{% if next_ticket %}Le jour J, ouvrez ce billet : son code en direct vous ouvre la porte.{% else %}Confirmez un billet gratuit ou payez en ligne, puis présentez votre billet en direct à l’entrée.{% endif %}</p>
       </div>
     </header>
-    <div class="access-area-grid">
-      <article class="access-area-card">
-        <h3>Mes inscriptions</h3>
-        <p>Suivez le statut de vos demandes et annulez une demande encore en attente.</p>
-        <div class="access-area-card__actions">
-          <a href="{% url 'registration_access:my_registrations' %}">Consulter</a>
-          <a href="{% url 'registration_access:registration_request' %}">Nouvelle inscription <span aria-hidden="true">+</span></a>
-        </div>
-      </article>
-      <article class="access-area-card">
-        <h3>Mes billets</h3>
-        <p>Retrouvez les billets qui vous ont été attribués et leur état de validation.</p>
-        <div class="access-area-card__actions">
-          <a href="{% url 'registration_access:my_tickets' %}">Consulter mes billets</a>
-        </div>
-      </article>
+    <div class="ra-space">
+      {% if next_ticket %}
+        {% with event=next_ticket.registration.event %}
+        <article class="mini-pass ra-space__next{% if next_ticket.category == 'vip' %} mini-pass--vip{% endif %}">
+          <a class="mini-pass__link" href="{% url 'registration_access:my_ticket_detail' next_ticket.pk %}">
+            <span class="mini-pass__head"><span class="mini-pass__category">{{ next_ticket.get_category_display }}</span></span>
+            <strong class="mini-pass__title">{{ event.title }}</strong>
+            <span class="mini-pass__name">{{ next_ticket.registration.participant_name }}</span>
+            <span class="mini-pass__name">{{ event.start_date|date:"l j F Y, H:i" }}</span>
+            <span class="mini-pass__foot"><span class="ra-space__open"><i data-lucide="qr-code" aria-hidden="true"></i> Ouvrir mon billet</span><span class="mini-pass__code">{{ next_ticket.code }}</span></span>
+          </a>
+        </article>
+        {% endwith %}
+      {% endif %}
+      <a class="ra-tile" href="{% url 'registration_access:my_tickets' %}"><span class="icon-badge icon-badge--orange"><i data-lucide="ticket" aria-hidden="true"></i></span><strong>Mes billets</strong><span>Vos billets en direct et leur PDF.</span></a>
+      <a class="ra-tile" href="{% url 'registration_access:my_registrations' %}"><span class="icon-badge icon-badge--teal"><i data-lucide="clipboard-list" aria-hidden="true"></i></span><strong>Mes inscriptions</strong><span>L’avancement de chaque demande.</span></a>
+      <a class="ra-tile" href="{% url 'registration_access:registration_request' %}?groupe=1"><span class="icon-badge icon-badge--blue"><i data-lucide="users" aria-hidden="true"></i></span><strong>Inscrire un groupe</strong><span>Une liste Excel, une photo ou un texte suffit.</span></a>
+      <a class="ra-tile" href="{% url 'registration_access:assistant' %}"><span class="icon-badge icon-badge--green"><i data-lucide="messages-square" aria-hidden="true"></i></span><strong>Poser une question</strong><span>L’assistant répond sur l’inscription.</span></a>
     </div>
   </section>
   {% endif %}

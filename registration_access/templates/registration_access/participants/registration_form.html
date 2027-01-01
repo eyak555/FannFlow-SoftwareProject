@@ -1,25 +1,44 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
+{% load static %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
-  <p class="eyebrow">Espace participant</p>
-  <h1>Demande d’inscription</h1>
-  <p class="page-intro">Choisissez l’événement par son nom : les tarifs Standard et VIP sont indiqués, et le prix correspondant sera attribué automatiquement à votre billet. Votre compte sera automatiquement associé à cette demande. Le paiement en ligne n’est pas encore intégré; le paiement est simulé dans ce prototype.</p>
-  {% if event %}
-    <aside class="event-registration-summary">
-      <h2>{{ event.title }}</h2>
-      <p>{{ event.start_date|date:"j F Y, H:i" }} · {{ event.location }}</p>
-      <p>Accès : {{ event.age_requirement_display }}</p>
-      <p>Standard : {% if event.ticket_price %}{{ event.ticket_price }} DT{% else %}Gratuit{% endif %} · VIP : {% if event.vip_ticket_price %}{{ event.vip_ticket_price }} DT{% else %}Gratuit{% endif %}</p>
-    </aside>
-  {% endif %}
+<section class="ra-form ra-form--live" data-live-registration>
+  <aside class="ra-form__aside" aria-label="Aperçu de votre billet">
+    <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+    <p class="eyebrow">Votre billet prend forme</p>
+    <div class="ra-preview" data-preview aria-live="polite">
+      <p class="ra-preview__top"><b>Fann<span>Flow</span></b><span class="mini-pass__category" data-preview-category>Standard</span></p>
+      <strong data-preview-title>Choisissez un événement</strong>
+      <dl>
+        <div><dt>Participant</dt><dd>{{ user.get_full_name|default:user.email }}</dd></div>
+        <div><dt>Prix</dt><dd data-preview-price>À choisir</dd></div>
+        <div class="ra-preview__wide"><dt>Date</dt><dd data-preview-date>À choisir</dd></div>
+        <div class="ra-preview__wide"><dt>Lieu</dt><dd data-preview-place>À choisir</dd></div>
+        <div class="ra-preview__wide"><dt>Accès</dt><dd data-preview-access>À choisir</dd></div>
+      </dl>
+    </div>
+  </aside>
   <form class="ff-form app-form" method="post" novalidate>
     {% csrf_token %}
-    {{ form.as_p }}
+    <p class="eyebrow">Espace participant</p>
+    <h1>Demande d’inscription</h1>
+    <p class="page-intro">Choisissez l’événement et la catégorie. Les billets gratuits se confirment sans paiement, les autres passent par Stripe Checkout en mode test.</p>
+    {{ form.non_field_errors }}
+    <div class="ra-field{% if form.event_id.errors %} ra-field--error{% endif %}">{{ form.event_id.label_tag }}{{ form.event_id }}{{ form.event_id.errors }}</div>
+    <fieldset class="ra-choice">
+      <legend>{{ form.ticket_type.label }}</legend>
+      <label class="ra-choice__card"><input type="radio" name="ticket_type" value="standard"{% if form.ticket_type.value == "standard" %} checked{% endif %}><span><i data-lucide="ticket" aria-hidden="true"></i><strong>Standard</strong><small>Accès à l’événement</small><b data-price="standard"></b></span></label>
+      <label class="ra-choice__card ra-choice__card--vip"><input type="radio" name="ticket_type" value="vip"{% if form.ticket_type.value == "vip" %} checked{% endif %}><span><i data-lucide="crown" aria-hidden="true"></i><strong>VIP</strong><small>Billet doré, accueil VIP</small><b data-price="vip"></b></span></label>
+      {{ form.ticket_type.errors }}
+    </fieldset>
+    <label class="ra-check">{{ form.join_waitlist }} <span>{{ form.join_waitlist.label }}</span></label>
     <div class="form-actions">
-      <button class="btn btn-primary" type="submit">Confirmer ma demande</button>
-      <a class="btn btn-secondary" href="{% url 'registration_access:my_registrations' %}">Annuler</a>
+      <button class="btn btn-primary btn-lg" type="submit">Confirmer ma demande</button>
+      <a class="btn btn-secondary btn-lg" href="{% url 'registration_access:my_registrations' %}">Annuler</a>
     </div>
+    <p class="ra-form__alt"><a class="ra-link" href="{% url 'registration_access:registration_request' %}?groupe=1{% if event %}&amp;event_id={{ event.pk }}{% endif %}"><i data-lucide="users" aria-hidden="true"></i> Vous venez à plusieurs ? Inscrire un groupe</a></p>
   </form>
 </section>
 {% endblock %}
+
+{% block extra_js %}<script src="{% static 'registration_access/js/registration-form.js' %}" defer></script>{% endblock %}

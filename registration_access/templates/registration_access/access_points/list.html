@@ -1,35 +1,80 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
+{% load static %}
 
 {% block content %}
-<header class="page-header registration-heading">
-  <div><p class="eyebrow">Accès aux événements</p><h1>Points d’accès</h1><p class="lede">Gérez les entrées, leur emplacement et leur capacité.</p></div>
-  <div class="page-header__actions"><a class="btn btn-primary" href="{% url 'registration_access:entity_create' 'access-points' %}"><span aria-hidden="true">+</span> Ajouter un point d’accès</a></div>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Accès aux événements</p>
+      <h1>Points d’accès</h1>
+      <p class="ra-head__lede">Voyez le lieu, placez les portes et suivez les passages en direct.</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:attendance_check_in' %}"><i data-lucide="scan-line" aria-hidden="true"></i> Porte connectée</a><a class="btn btn-accent" href="{% url 'registration_access:entity_create' 'access-points' %}"><i data-lucide="plus" aria-hidden="true"></i> Ajouter un point d’accès</a></div>
+  </div>
+  <div class="ra-stats" aria-label="Résumé des points d’accès">
+    <div class="ra-stat"><i data-lucide="map-pin" aria-hidden="true"></i><strong>{{ access_point_stats.total }}</strong><span>Portes</span></div>
+    <div class="ra-stat ra-stat--teal"><i data-lucide="log-in" aria-hidden="true"></i><strong>{{ access_point_stats.entry_only }}</strong><span>Entrées uniquement</span></div>
+    <div class="ra-stat ra-stat--amber"><i data-lucide="log-out" aria-hidden="true"></i><strong>{{ access_point_stats.exit_only }}</strong><span>Sorties uniquement</span></div>
+    <div class="ra-stat ra-stat--green"><i data-lucide="map-pin-check" aria-hidden="true"></i><strong>{{ access_point_stats.on_site }}</strong><span>Personnes sur place</span></div>
+  </div>
 </header>
 
-<section class="registration-stats" aria-label="Résumé des points d’accès">
-  <article class="registration-stat registration-stat--total"><span class="registration-stat__icon" aria-hidden="true">⌖</span><div><p>Points d’accès</p><strong>{{ access_point_stats.total }}</strong></div></article>
-  <article class="registration-stat registration-stat--paid"><span class="registration-stat__icon" aria-hidden="true">↔</span><div><p>Capacité totale</p><strong>{{ access_point_stats.capacity|default:0 }}</strong></div></article>
-  <article class="registration-stat registration-stat--confirmed"><span class="registration-stat__icon" aria-hidden="true">◎</span><div><p>Personnes présentes</p><strong>{{ access_point_stats.on_site }}</strong></div></article>
+{% if venue_plans %}
+<section class="plan3d plan3d--wide" data-plan="list" data-plan-url="?plan=1" aria-label="Plan du lieu en direct">
+  <div class="plan3d__view" data-plan-canvas></div>
+  <div class="plan3d__bar">
+    <span class="live-badge__dot" aria-hidden="true"></span> En direct
+    <select data-plan-event aria-label="Événement affiché">{% for plan in venue_plans %}<option value="{{ plan.event }}">{{ plan.title }}</option>{% endfor %}</select>
+    <strong><b data-plan-inside>0</b> sur place</strong>
+  </div>
+  <div class="plan3d__info" data-plan-info hidden aria-live="polite">
+    <strong data-info-name></strong><span data-info-place></span>
+    <dl><div><dt>Entrées</dt><dd data-info-entered>0</dd></div><div><dt>Sorties</dt><dd data-info-left>0</dd></div></dl>
+    <a class="btn btn-secondary btn-sm" data-info-link="{% url 'registration_access:entity_update' 'access-points' 0 %}" href="#">Modifier la porte</a>
+  </div>
+  <p class="plan3d__help">Tournez la salle avec la souris. Salle type : seules les portes suivent vos données.</p>
 </section>
+{% endif %}
 
 <section class="registration-table-panel" aria-label="Liste des points d’accès">
   <form class="registration-filters" method="get">
     <input type="hidden" name="per_page" value="{{ selected_page_size }}">
-    <label class="registration-search"><span class="visually-hidden">Rechercher un point d’accès</span><span aria-hidden="true">⌕</span><input type="search" name="q" value="{{ search_query }}" placeholder="Nom, localisation ou événement…"></label>
+    <label class="registration-search"><span class="visually-hidden">Rechercher un point d’accès</span><i data-lucide="search" aria-hidden="true"></i><input type="search" name="q" value="{{ search_query }}" placeholder="Nom, localisation ou événement…"></label>
     <button class="btn btn-secondary registration-filter-submit" type="submit">Rechercher</button>
     {% if search_query %}<a class="registration-reset" href="{% url 'registration_access:entity_list' 'access-points' %}?per_page={{ selected_page_size }}">Réinitialiser</a>{% endif %}
   </form>
-
-  <div class="registration-table-heading"><div><h2>Entrées configurées</h2><p>{{ page_obj.paginator.count }} résultat{{ page_obj.paginator.count|pluralize:"s" }}</p></div>{% if search_query %}<span class="filter-active">Recherche active</span>{% endif %}</div>
-  <div class="table-wrap registration-table-wrap">
-    <table class="data-table registration-table">
-      <thead><tr><th>Nom</th><th>Événement</th><th>Localisation</th><th>Présents / capacité</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
-      <tbody>{% for access_point in access_points %}
-        <tr><td><strong>{{ access_point.name }}</strong></td><td><span class="event-reference">{% if access_point.event_name %}{{ access_point.event_name }}{% else %}Événement {{ access_point.event_id }}{% endif %}</span></td><td>{{ access_point.location }}</td><td><span class="status-pill {% if access_point.occupancy >= access_point.capacity %}status-pill--danger{% else %}status-pill--info{% endif %}"><span></span>{{ access_point.occupancy }} / {{ access_point.capacity }}</span></td>
-          <td><div class="table-actions"><a class="table-action table-action--view" href="{% url 'registration_access:entity_detail' 'access-points' access_point.pk %}">Voir</a><a class="table-action table-action--edit" href="{% url 'registration_access:entity_update' 'access-points' access_point.pk %}">Modifier</a><a class="table-action table-action--delete" href="{% url 'registration_access:entity_delete' 'access-points' access_point.pk %}">Supprimer</a></div></td></tr>
-      {% empty %}<tr><td class="empty-cell" colspan="5"><div class="registration-empty"><span aria-hidden="true">⌖</span><h2>Aucun résultat</h2><p>{% if search_query %}Aucun point d’accès ne correspond à la recherche.{% else %}Les points d’accès créés apparaîtront ici.{% endif %}</p></div></td></tr>{% endfor %}</tbody>
-    </table>
+  <div class="registration-table-heading"><div><h2>Portes configurées</h2><p>{{ page_obj.paginator.count }} résultat{{ page_obj.paginator.count|pluralize:"s" }}</p></div>{% if search_query %}<span class="filter-active">Recherche active</span>{% endif %}</div>
+  {% if access_points %}
+  <div class="ra-doors">
+    {% for access_point in access_points %}
+      <article class="ra-door ra-door--{{ access_point.direction }}">
+        <span class="ra-door__arch" aria-hidden="true">{% if access_point.direction == "entry" %}<i data-lucide="log-in" aria-hidden="true"></i>{% elif access_point.direction == "exit" %}<i data-lucide="log-out" aria-hidden="true"></i>{% else %}<i data-lucide="arrow-left-right" aria-hidden="true"></i>{% endif %}</span>
+        <div class="ra-door__text">
+          <h3>{{ access_point.name }}</h3>
+          <p>{{ access_point.event.title }}</p>
+          <p>{{ access_point.site_location }}{% if access_point.location %}, {{ access_point.location }}{% endif %}</p>
+        </div>
+        <footer>
+          <span class="ra-door__way">{{ access_point.get_direction_display }}</span>
+          {% if access_point.active_visit_count %}<span class="status-pill status-pill--success"><span></span>{{ access_point.active_visit_count }} sur place</span>{% endif %}
+          <div class="ra-actions">
+                <a class="ra-icon" href="{% url 'registration_access:entity_detail' 'access-points' access_point.pk %}" title="Voir" aria-label="Voir {{ access_point.name }}"><i data-lucide="eye" aria-hidden="true"></i></a>
+                <a class="ra-icon" href="{% url 'registration_access:entity_update' 'access-points' access_point.pk %}" title="Modifier" aria-label="Modifier {{ access_point.name }}"><i data-lucide="pencil" aria-hidden="true"></i></a>
+                <a class="ra-icon ra-icon--danger" href="{% url 'registration_access:entity_delete' 'access-points' access_point.pk %}" title="Supprimer" aria-label="Supprimer {{ access_point.name }}"><i data-lucide="trash-2" aria-hidden="true"></i></a>
+              </div>
+        </footer>
+      </article>
+    {% endfor %}
   </div>
+  {% else %}<div class="registration-empty"><span aria-hidden="true"><i data-lucide="map-pin" aria-hidden="true"></i></span><h2>Aucun résultat</h2><p>{% if search_query %}Aucun point d’accès ne correspond à la recherche.{% else %}Les points d’accès créés apparaîtront ici.{% endif %}</p></div>{% endif %}
 </section>
 {% include "core/components/pagination.html" %}
+{% endblock %}
+
+{% block extra_js %}
+  {{ venue_plans|json_script:"venue-plans" }}
+  <script src="{% static 'registration_access/vendor/three.min.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/venue-plan.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/access-points.js' %}" defer></script>
 {% endblock %}

@@ -235,6 +235,55 @@
 .access-area-card__actions a:last-child { color: var(--blue); }
 .access-area-card__actions a span { color: var(--orange); font-size: 1rem; }
 
+/* Centre de vigilance mis en avant sur le tableau de bord administrateur. */
+.vigilance-feature {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 22px;
+  margin: 24px 0;
+  padding: 26px 30px;
+  border: 1px solid #DCE7EA;
+  border-left: 5px solid var(--teal-600, #2E7D8A);
+  border-radius: 16px;
+  background: linear-gradient(105deg, #F1F7F8 0%, #FFFFFF 76%);
+  box-shadow: 0 8px 24px rgba(30, 58, 95, .07);
+}
+.vigilance-feature__icon {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  place-items: center;
+  border-radius: 16px;
+  background: #E1F0F1;
+  color: var(--teal-600, #2E7D8A);
+}
+.vigilance-feature__icon svg { width: 29px; height: 29px; }
+.vigilance-feature__copy .eyebrow {
+  margin: 0 0 4px;
+  color: var(--teal-600, #2E7D8A);
+}
+.vigilance-feature__copy h2 {
+  margin: 0 0 6px;
+  color: var(--navy-700, #1E3A5F);
+  font-family: var(--font-heading);
+  font-size: clamp(1.25rem, 2vw, 1.65rem);
+}
+.vigilance-feature__copy > p:last-child {
+  max-width: 720px;
+  margin: 0;
+  color: var(--ink-2, #52616B);
+  line-height: 1.6;
+}
+.vigilance-feature__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+.vigilance-feature__action svg { width: 18px; height: 18px; }
+
 /* ───────────────────────────────────────────────────────────────────────────
    TABLEAU DE BORD ADMIN — lignes de modules dans le panneau latéral
    ─────────────────────────────────────────────────────────────────────────── */
@@ -304,6 +353,8 @@
   .access-hero { grid-template-columns: 1fr; min-height: auto; }
   .access-hero__copy { padding: 36px 28px; }
   .access-hero__art { display: none; }
+  .vigilance-feature { grid-template-columns: auto minmax(0, 1fr); padding: 22px; }
+  .vigilance-feature__action { grid-column: 1 / -1; width: 100%; }
 }
 
 @media (max-width: 520px) {

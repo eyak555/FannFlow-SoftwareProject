@@ -384,13 +384,20 @@ class AccountSelfServiceTests(TestCase):
         self.assertTrue(User.objects.filter(pk=admin.pk).exists())
 
     def test_attendance_blocks_deletion(self):
+        from django.utils import timezone
         from registration_access.models import AccessPoint, Attendance
 
-        reg = Registration.objects.create(user=self.me, event_id=5, ticket_type="standard",
+        now = timezone.now()
+        event = Event.objects.create(
+            title="Festival", description="Desc", event_type=Event.EventType.FESTIVAL,
+            start_date=now, end_date=now, registration_deadline=now,
+            capacity=100, ticket_price=0, location="Tunis", status=Event.Status.PUBLISHED,
+        )
+        reg = Registration.objects.create(user=self.me, event_id=event.pk, ticket_type="standard",
                                           status="confirmed", payment_status="paid")
         ticket = Ticket.objects.create(registration=reg, price="0.00")
-        point = AccessPoint.objects.create(event_id=5, name="Porte", location="Hall", capacity=10)
-        Attendance.objects.create(ticket=ticket, access_point=point)
+        point = AccessPoint.objects.create(event_id=event.pk, name="Porte", location="Hall")
+        Attendance.objects.create(ticket=ticket, entry_point=point)
         response = self.client.post(reverse("core:delete_account"), {"password": PASSWORD, "confirm": "1"})
         self.assertEqual(response.status_code, 400)
         self.assertTrue(User.objects.filter(pk=self.me.pk).exists())

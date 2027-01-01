@@ -1,0 +1,8 @@
+{% extends "core/base.html" %}
+{% load static %}
+
+{# Socle visuel du module : à étendre à la place de core/base.html. #}
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'registration_access/css/experience.css' %}">
+  <link rel="stylesheet" href="{% static 'registration_access/css/module.css' %}">
+{% endblock %}

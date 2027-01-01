@@ -1,42 +1,52 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<header class="page-header registration-heading">
-  <div><p class="eyebrow">Gestion des billets</p><h1>Billets</h1><p class="lede">Consultez les billets émis pour les événements.</p></div>
-  <div class="page-header__actions"><a class="btn btn-primary" href="{% url 'registration_access:entity_create' 'tickets' %}"><span aria-hidden="true">+</span> Ajouter un billet</a></div>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Gestion des billets</p>
+      <h1>Billets</h1>
+      <p class="ra-head__lede">Chaque ligne est un billet réel, avec son code et son titulaire.</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:attendance_check_in' %}"><i data-lucide="scan-line" aria-hidden="true"></i> Scanner</a><a class="btn btn-accent" href="{% url 'registration_access:entity_create' 'tickets' %}"><i data-lucide="plus" aria-hidden="true"></i> Ajouter un billet</a></div>
+  </div>
+  <div class="ra-stats" aria-label="Résumé des billets">
+    <a href="{% url 'registration_access:entity_list' 'tickets' %}" class="ra-stat"><i data-lucide="ticket" aria-hidden="true"></i><strong>{{ ticket_stats.total }}</strong><span>Émis</span></a>
+    <a href="{% url 'registration_access:entity_list' 'tickets' %}?status=available" class="ra-stat ra-stat--green"><i data-lucide="ticket-check" aria-hidden="true"></i><strong>{{ ticket_stats.available }}</strong><span>Disponibles</span></a>
+    <a href="{% url 'registration_access:entity_list' 'tickets' %}?status=pending" class="ra-stat ra-stat--amber"><i data-lucide="clock" aria-hidden="true"></i><strong>{{ ticket_stats.pending }}</strong><span>En attente</span></a>
+    <a href="{% url 'registration_access:entity_list' 'tickets' %}?status=used" class="ra-stat ra-stat--teal"><i data-lucide="scan-line" aria-hidden="true"></i><strong>{{ ticket_stats.used }}</strong><span>Utilisés</span></a>
+    <a href="{% url 'registration_access:entity_list' 'tickets' %}?status=cancelled" class="ra-stat"><i data-lucide="ticket-x" aria-hidden="true"></i><strong>{{ ticket_stats.cancelled }}</strong><span>Annulés</span></a>
+  </div>
 </header>
-
-<section class="registration-stats" aria-label="Résumé des billets">
-  <article class="registration-stat registration-stat--total"><span class="registration-stat__icon" aria-hidden="true">◇</span><div><p>Total des billets</p><strong>{{ ticket_stats.total }}</strong></div></article>
-  <article class="registration-stat registration-stat--pending"><span class="registration-stat__icon" aria-hidden="true">◷</span><div><p>En attente</p><strong>{{ ticket_stats.pending }}</strong></div></article>
-  <article class="registration-stat registration-stat--confirmed"><span class="registration-stat__icon" aria-hidden="true">✓</span><div><p>Disponibles</p><strong>{{ ticket_stats.available }}</strong></div></article>
-  <article class="registration-stat registration-stat--paid"><span class="registration-stat__icon" aria-hidden="true">↗</span><div><p>Utilisés</p><strong>{{ ticket_stats.used }}</strong></div></article>
-  <article class="registration-stat registration-stat--pending"><span class="registration-stat__icon" aria-hidden="true">!</span><div><p>Annulés</p><strong>{{ ticket_stats.cancelled }}</strong></div></article>
-</section>
 
 <section class="registration-table-panel" aria-label="Liste des billets">
   <form class="registration-filters" method="get">
     <input type="hidden" name="per_page" value="{{ selected_page_size }}">
-    <label class="registration-search"><span class="visually-hidden">Rechercher un billet ou un participant</span><span aria-hidden="true">⌕</span><input type="search" name="q" value="{{ search_query }}" placeholder="Code billet (FF-000001) ou participant…"></label>
+    <label class="registration-search"><span class="visually-hidden">Rechercher un billet ou un participant</span><i data-lucide="search" aria-hidden="true"></i><input type="search" name="q" value="{{ search_query }}" placeholder="Code billet (FF-000001) ou participant…"></label>
     <label class="registration-filter"><span class="visually-hidden">Filtrer par catégorie</span><select name="category"><option value="">Toutes les catégories</option>{% for value, label in category_choices %}<option value="{{ value }}" {% if selected_category == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <label class="registration-filter"><span class="visually-hidden">Filtrer par statut</span><select name="status"><option value="">Tous les statuts</option>{% for value, label in status_choices %}<option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <button class="btn btn-secondary registration-filter-submit" type="submit">Filtrer</button>
     {% if search_query or selected_category or selected_status %}<a class="registration-reset" href="{% url 'registration_access:entity_list' 'tickets' %}?per_page={{ selected_page_size }}">Réinitialiser</a>{% endif %}
   </form>
-
   <div class="registration-table-heading"><div><h2>Billets émis</h2><p>{{ page_obj.paginator.count }} résultat{{ page_obj.paginator.count|pluralize:"s" }}</p></div>{% if search_query or selected_category or selected_status %}<span class="filter-active">Filtres actifs</span>{% endif %}</div>
   <div class="table-wrap registration-table-wrap">
-    <table class="data-table registration-table">
-      <thead><tr><th>Billet</th><th>Participant</th><th>Catégorie</th><th>Prix (DT)</th><th>Statut</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+    <table class="data-table registration-table ra-table ra-table--tickets">
+      <thead><tr><th scope="col">Billet</th><th scope="col">Participant</th><th scope="col">Événement</th><th scope="col">Prix</th><th scope="col">Statut</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
       <tbody>{% for ticket in tickets %}
-        <tr>
-          <td><span class="ticket-code">{{ ticket.code }}</span></td>
-          <td><div class="participant-cell"><span class="participant-avatar" aria-hidden="true">{{ ticket.registration.user.initials }}</span><span><strong>{{ ticket.registration.user.get_full_name|default:ticket.registration.user.email }}</strong>{% if ticket.registration.user.email %}<small>{{ ticket.registration.user.email }}</small>{% endif %}</span></div></td>
-          <td>{{ ticket.get_category_display }}</td><td>{{ ticket.price }} DT</td>
-          <td>{% if ticket.status == "available" %}<span class="status-pill status-pill--success"><span></span>{{ ticket.get_status_display }}</span>{% elif ticket.status == "pending" %}<span class="status-pill status-pill--pending"><span></span>{{ ticket.get_status_display }}</span>{% elif ticket.status == "used" %}<span class="status-pill status-pill--info"><span></span>{{ ticket.get_status_display }}</span>{% elif ticket.status == "cancelled" %}<span class="status-pill status-pill--danger"><span></span>{{ ticket.get_status_display }}</span>{% else %}<span class="status-pill status-pill--neutral"><span></span>{{ ticket.get_status_display }}</span>{% endif %}</td>
-          <td><div class="table-actions"><a class="table-action table-action--view" href="{% url 'registration_access:entity_detail' 'tickets' ticket.pk %}">Voir</a><a class="table-action table-action--edit" href="{% url 'registration_access:entity_update' 'tickets' ticket.pk %}">Modifier</a><a class="table-action table-action--delete" href="{% url 'registration_access:entity_delete' 'tickets' ticket.pk %}">Supprimer</a></div></td>
+        <tr class="ra-strip{% if ticket.category == 'vip' %} ra-strip--vip{% endif %}{% if ticket.status == 'cancelled' or ticket.status == 'refunded' %} ra-strip--off{% endif %}">
+          <td><a class="ra-strip__stub" href="{% url 'registration_access:entity_detail' 'tickets' ticket.pk %}"><small>{{ ticket.get_category_display }}</small><strong>{{ ticket.code }}</strong></a></td>
+          <td><div class="participant-cell"><span class="ra-avatar" aria-hidden="true">{{ ticket.registration.participant_initials }}</span><span><strong>{{ ticket.registration.participant_name }}</strong><small>{% if ticket.registration.group_name %}<span class="ra-group"><i data-lucide="users" aria-hidden="true"></i> {{ ticket.registration.group_name }}</span>{% else %}{{ ticket.registration.user.email }}{% endif %}</small></span></div></td>
+          <td data-label="Événement"><span class="ra-event"><strong>{{ ticket.registration.event_title }}</strong>{% if ticket.registration.event %}<small>{{ ticket.registration.event.start_date|date:"j M Y" }}</small>{% endif %}</span></td>
+          <td data-label="Prix"><strong class="ra-price">{% if ticket.price %}{{ ticket.price }} DT{% else %}Gratuit{% endif %}</strong></td>
+          <td data-label="Statut"><span class="status-pill status-pill--{% if ticket.status == 'available' %}success{% elif ticket.status == 'pending' %}pending{% elif ticket.status == 'used' %}info{% elif ticket.status == 'cancelled' %}danger{% else %}neutral{% endif %}"><span></span>{{ ticket.get_status_display }}</span></td>
+          <td><div class="ra-actions">
+                <a class="ra-icon" href="{% url 'registration_access:entity_detail' 'tickets' ticket.pk %}" title="Voir" aria-label="Voir le billet {{ ticket.code }}"><i data-lucide="eye" aria-hidden="true"></i></a>
+                <a class="ra-icon" href="{% url 'registration_access:entity_update' 'tickets' ticket.pk %}" title="Modifier" aria-label="Modifier le billet {{ ticket.code }}"><i data-lucide="pencil" aria-hidden="true"></i></a>
+                <a class="ra-icon ra-icon--danger" href="{% url 'registration_access:entity_delete' 'tickets' ticket.pk %}" title="Supprimer" aria-label="Supprimer le billet {{ ticket.code }}"><i data-lucide="trash-2" aria-hidden="true"></i></a>
+              </div></td>
         </tr>
-      {% empty %}<tr><td class="empty-cell" colspan="6"><div class="registration-empty"><span aria-hidden="true">◇</span><h2>Aucun résultat</h2><p>{% if search_query or selected_category or selected_status %}Modifiez les filtres pour élargir la recherche.{% else %}Les billets apparaîtront ici après leur émission.{% endif %}</p></div></td></tr>{% endfor %}</tbody>
+      {% empty %}<tr><td class="empty-cell" colspan="6"><div class="registration-empty"><span aria-hidden="true"><i data-lucide="ticket" aria-hidden="true"></i></span><h2>Aucun résultat</h2><p>{% if search_query or selected_category or selected_status %}Modifiez les filtres pour élargir la recherche.{% else %}Les billets apparaîtront ici après leur émission.{% endif %}</p></div></td></tr>{% endfor %}</tbody>
     </table>
   </div>
 </section>

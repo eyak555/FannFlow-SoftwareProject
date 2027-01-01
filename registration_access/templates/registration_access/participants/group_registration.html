@@ -1,0 +1,136 @@
+{% extends "core/base.html" %}
+{% load static %}
+
+{% block title %}Inscription de groupe — FannFlow{% endblock %}
+
+{% block extra_css %}
+  <link rel="stylesheet" href="{% static 'registration_access/css/experience.css' %}">
+{% endblock %}
+
+{% block content %}
+<section class="group-page" data-group-page>
+  <header class="group-hero">
+    <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+    <span class="pass__orbit pass__orbit--two" aria-hidden="true"></span>
+    <div>
+      <h1>{% if step == 3 %}Votre groupe est inscrit{% else %}Inscrivez tout un groupe en une fois{% endif %}</h1>
+      <p>{% if step == 1 %}Déposez votre liste comme elle est : un fichier Excel, une photo ou un simple texte.{% elif step == 2 %}Vérifiez les noms avant de créer les billets de {{ group_name }}.{% else %}{{ group_name }}{% if event %} · {{ event.title }}{% endif %}{% endif %}</p>
+    </div>
+    <ol class="group-steps" aria-label="Étapes">
+      <li{% if step == 1 %} aria-current="step"{% endif %}{% if step > 1 %} class="is-done"{% endif %}>Importer</li>
+      <li{% if step == 2 %} aria-current="step"{% endif %}{% if step > 2 %} class="is-done"{% endif %}>Vérifier</li>
+      <li{% if step == 3 %} aria-current="step"{% endif %}>Billets</li>
+    </ol>
+  </header>
+
+  {% if step == 1 %}
+  <form class="ff-form group-import" method="post" enctype="multipart/form-data" novalidate data-group-import>
+    {% csrf_token %}
+    <input type="hidden" name="step" value="import">
+    {{ form.non_field_errors }}
+    <div class="group-import__setup">
+      <div class="field">{{ form.event.label_tag }}{{ form.event }}{{ form.event.errors }}</div>
+      <div class="field">{{ form.group_name.label_tag }}{{ form.group_name }}{{ form.group_name.errors }}</div>
+    </div>
+    <label class="drop" for="{{ form.guest_file.id_for_label }}" data-drop>
+      <span class="drop__sheet" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <strong data-drop-title>Déposez votre liste ici</strong>
+      <span data-drop-hint>Excel, CSV ou photo, 5 Mo maximum. Cliquez pour choisir un fichier.</span>
+      <img data-drop-preview alt="Aperçu de la photo choisie" hidden>
+      {{ form.guest_file }}
+    </label>
+    {{ form.guest_file.errors }}
+    <div class="field">{{ form.guest_text.label_tag }}{{ form.guest_text }}{{ form.guest_text.errors }}</div>
+    <div class="group-import__foot">
+      <p><i data-lucide="info" aria-hidden="true"></i> La liste (noms et e-mails) est envoyée à un service d’IA externe, OpenRouter, pour être lue. Utilisez-la avec l’accord des invités.</p>
+      <button class="btn btn-primary btn-lg" type="submit"><i data-lucide="sparkles" aria-hidden="true"></i> Lire ma liste</button>
+    </div>
+    <div class="group-loading" data-group-loading role="status" hidden>
+      <span class="drop__sheet drop__sheet--reading" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <strong>Lecture de votre liste…</strong>
+      <span>L’IA repère les noms, les e-mails et les billets VIP.</span>
+    </div>
+  </form>
+
+  {% elif step == 2 %}
+  <form class="ff-form group-review" method="post" novalidate data-group-review data-seats="{{ seats_left }}">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="create">
+    <input type="hidden" name="event" value="{{ event.pk }}">
+    <input type="hidden" name="group_name" value="{{ group_name }}">
+    <input type="hidden" name="source" value="{{ source }}">
+    <div class="group-review__summary">
+      <div><strong>{{ event.title }}</strong><span>{{ event.start_date|date:"j F Y, H:i" }} · {{ seats_left }} place{{ seats_left|pluralize }} disponible{{ seats_left|pluralize }}</span></div>
+      <span class="tag tag--teal">{% if source_is_ai %}<i data-lucide="sparkles" aria-hidden="true"></i> Lu par l’IA{% else %}Lecture directe, sans IA{% endif %}</span>
+    </div>
+    {% if error %}<div class="message message--error" role="alert">{{ error }}</div>{% endif %}
+    <div class="guest-legend" aria-live="polite">
+      <span class="guest-pill guest-pill--ready">Prêts : <b data-count="ready">0</b></span>
+      <span class="guest-pill guest-pill--duplicate">Doublons possibles : <b data-count="duplicate">0</b></span>
+      <span class="guest-pill guest-pill--missing">À compléter : <b data-count="missing">0</b></span>
+    </div>
+    <ol class="guest-list">
+      {% for guest in guests %}
+      <li class="guest" data-guest data-status="{{ guest.status }}" style="--i: {{ forloop.counter0 }}">
+        <input type="hidden" name="row" value="{{ forloop.counter }}">
+        <input class="guest__check" type="checkbox" name="included" value="{{ forloop.counter }}" aria-label="Inclure la ligne {{ forloop.counter }}"{% if guest.included %} checked{% endif %}>
+        <span class="guest__number">{{ forloop.counter }}</span>
+        <input class="ff-input" name="name" value="{{ guest.name }}" maxlength="150" placeholder="Prénom et nom" aria-label="Nom, ligne {{ forloop.counter }}">
+        <input class="ff-input" type="email" name="email" value="{{ guest.email }}" maxlength="254" placeholder="E-mail (facultatif)" aria-label="E-mail, ligne {{ forloop.counter }}">
+        <select class="ff-input" name="ticket_type" aria-label="Billet, ligne {{ forloop.counter }}">
+          <option value="standard"{% if guest.ticket_type == "standard" %} selected{% endif %}>Standard</option>
+          <option value="vip"{% if guest.ticket_type == "vip" %} selected{% endif %}>VIP</option>
+        </select>
+        <span class="guest-pill guest-pill--{{ guest.status }}" data-guest-status>{{ guest.message }}</span>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if needs_age_confirmation %}
+    <label class="group-review__age">
+      <input type="checkbox" name="age_confirmed"{% if age_confirmed %} checked{% endif %}>
+      <span>Je confirme que tous les invités respectent la condition d’âge le jour de l’événement : <strong>{{ event.age_requirement_display }}</strong>.</span>
+    </label>
+    {% endif %}
+    <div class="group-review__foot">
+      <a class="btn btn-ghost" href="?groupe=1">Recommencer</a>
+      <button class="btn btn-primary btn-lg" type="submit" data-group-submit><i data-lucide="ticket" aria-hidden="true"></i> <span data-submit-label>Créer les billets</span></button>
+    </div>
+  </form>
+
+  {% else %}
+  <div class="group-done">
+    <div class="group-done__head">
+      <strong class="group-done__count">{{ tickets|length }}</strong>
+      <div>
+        <h2>billet{{ tickets|length|pluralize }} créé{{ tickets|length|pluralize }}</h2>
+        <p>{% if ready_count == tickets|length %}Tous sont confirmés. À l’entrée, ouvrez le premier billet et passez au suivant pour chaque invité.{% else %}{{ ready_count }} confirmé{{ ready_count|pluralize }}. Total restant à payer : {{ to_pay }} DT.{% endif %}</p>
+      </div>
+      <div class="group-done__actions">
+        {% if pay_registration %}
+          <a class="btn btn-primary btn-lg" href="{% url 'registration_access:registration_confirm' pay_registration %}?groupe=1">Payer tout le groupe</a>
+          <a class="btn btn-secondary btn-lg" href="{% url 'registration_access:my_tickets' %}?groupe={{ group_name|urlencode }}">Payer billet par billet</a>
+        {% else %}
+          <a class="btn btn-primary btn-lg" href="{% url 'registration_access:my_ticket_detail' tickets.0.pk %}">Ouvrir les billets</a>
+          <a class="btn btn-secondary btn-lg" href="{% url 'registration_access:ticket_pdf' tickets.0.pk %}?groupe=1">PDF du groupe</a>
+        {% endif %}
+      </div>
+    </div>
+    <div class="ticket-wall ticket-wall--deal">
+      {% for ticket in tickets %}
+      <article class="mini-pass{% if ticket.category == 'vip' %} mini-pass--vip{% endif %}" style="--i: {{ forloop.counter0 }}">
+        <a class="mini-pass__link" href="{% url 'registration_access:my_ticket_detail' ticket.pk %}">
+          <span class="mini-pass__head"><span class="mini-pass__category">{{ ticket.get_category_display }}</span><span class="mini-pass__status">{{ ticket.get_status_display }}</span></span>
+          <strong class="mini-pass__title">{{ ticket.registration.participant_name }}</strong>
+          <span class="mini-pass__foot"><span>{{ event.title }}</span><span class="mini-pass__code">{{ ticket.code }}</span></span>
+        </a>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block extra_js %}
+  <script src="{% static 'registration_access/js/group.js' %}" defer></script>
+{% endblock %}

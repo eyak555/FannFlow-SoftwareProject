@@ -30,6 +30,7 @@ PUBLIC_URL_NAMES = {
     ("users_teams", "password_forgotten"),
     ("resources_operations", "login"),
     ("resources_operations", "logout"),
+    ("registration_access", "stripe_webhook"),
 }
 
 # Pages de modules destinées aussi aux participants : connexion requise,
@@ -41,6 +42,9 @@ PARTICIPANT_URL_NAMES = {
     ("registration_access", "registration_request"),
     ("registration_access", "registration_cancel"),
     ("registration_access", "registration_confirm"),
+    ("registration_access", "assistant"),
+    ("registration_access", "payment_result"),
+    ("registration_access", "payment_cancel"),
     ("registration_access", "my_tickets"),
     ("registration_access", "my_ticket_detail"),
     ("registration_access", "ticket_pdf"),

@@ -1,10 +1,19 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<section class="page-card page-card--narrow">
-  <p class="eyebrow">Suivi des présences</p>
-  <h1>{% if object %}Modifier la présence{% else %}Nouvelle présence{% endif %}</h1>
-  <p class="page-intro">{% if object %}Mettez à jour les informations de présence.{% else %}Enregistrez l’entrée ou la sortie d’un participant.{% endif %}</p>
-  <form class="ff-form app-form" method="post" novalidate>{% csrf_token %}{{ form.as_p }}<div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}">Annuler</a></div></form>
+<section class="ra-form">
+  <header class="ra-form__aside">
+    <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+    <span class="ra-form__icon" aria-hidden="true"><i data-lucide="door-open" aria-hidden="true"></i></span>
+    <p class="eyebrow">Suivi des présences</p>
+    <h1>{% if object %}Modifier la présence{% else %}Nouvelle présence{% endif %}</h1>
+    <p>{% if object %}{{ object.ticket.registration.participant_name }}{% else %}Enregistrez un passage à la main.{% endif %}</p>
+    <ul class="ra-tips"><li><i data-lucide="check" aria-hidden="true"></i> <span>Le plus rapide reste la porte connectée : elle remplit tout au scan.</span></li><li><i data-lucide="check" aria-hidden="true"></i> <span>Laissez la sortie vide si la personne est encore sur place.</span></li></ul>
+  </header>
+  <form class="ff-form app-form" method="post" novalidate>
+    {% csrf_token %}
+    {% include "registration_access/components/form_fields.html" %}
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer</button><a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'attendances' %}">Annuler</a></div>
+  </form>
 </section>
 {% endblock %}

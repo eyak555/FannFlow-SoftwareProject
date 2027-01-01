@@ -1,78 +1,53 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
 
 {% block content %}
-<header class="page-header registration-heading">
-  <div>
-    <p class="eyebrow">Espace participant</p>
-    <h1>Mes inscriptions</h1>
-    <p class="lede">Suivez vos demandes d’inscription et leur validation.</p>
-  </div>
-  <div class="page-header__actions">
-    <a class="btn btn-primary" href="{% url 'registration_access:registration_request' %}">M’inscrire à un événement</a>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Espace participant</p>
+      <h1>Mes inscriptions</h1>
+      <p class="ra-head__lede">Suivez chaque demande, du clic jusqu’au billet.</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:registration_request' %}?groupe=1"><i data-lucide="users" aria-hidden="true"></i> Inscrire un groupe</a><a class="btn btn-accent" href="{% url 'registration_access:registration_request' %}"><i data-lucide="plus" aria-hidden="true"></i> M’inscrire à un événement</a></div>
   </div>
 </header>
 
-<section class="registration-table-panel" aria-label="Mes inscriptions">
-  <div class="registration-table-heading">
-    <div><h2>Mes demandes</h2><p>{{ page_obj.paginator.count }} résultat{{ page_obj.paginator.count|pluralize:"s" }}</p></div>
-  </div>
-  <div class="table-wrap registration-table-wrap">
-    <table class="data-table registration-table">
-      <thead>
-        <tr><th scope="col">Événement</th><th scope="col">Catégorie</th><th scope="col">Inscription</th><th scope="col">Paiement</th><th scope="col">Billet</th><th scope="col">Action</th></tr>
-      </thead>
-      <tbody>
-        {% for registration in registrations %}
-          <tr>
-            <td>Événement {{ registration.event_id }}</td>
-            <td>{{ registration.get_ticket_type_display }}</td>
-            <td>
-              {{ registration.get_status_display }}
-              {% if registration.status == "offered" %}
-                <small>Répondez avant le {{ registration.waitlist_offer_expires_at|date:"d/m/Y à H:i" }}.</small>
-              {% elif registration.status == "waitlisted" %}
-                <small>Nous vous contacterons si une place se libère.</small>
-              {% endif %}
-            </td>
-            <td>{{ registration.get_payment_status_display }}</td>
-            <td>
-              {% for ticket in registration.tickets.all %}
-                <a class="ticket-code" href="{% url 'registration_access:my_ticket_detail' ticket.pk %}">{{ ticket.code }}</a>
-              {% empty %}En préparation{% endfor %}
-            </td>
-            <td>
-              {% if registration.status == "pending" or registration.status == "offered" %}
-                {% if registration.payment_status == "pending" %}
-                  <div class="table-actions">
-                    <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' registration.pk %}">
-                      {% if registration.status == "offered" %}Accepter la place{% elif registration.requires_payment %}Payer{% else %}Confirmer{% endif %}
-                    </a>
-                    <form method="post" action="{% url 'registration_access:registration_cancel' registration.pk %}">
-                      {% csrf_token %}
-                      <button class="table-action table-action--delete" type="submit">Annuler l’inscription</button>
-                    </form>
-                  </div>
-                {% endif %}
-              {% elif registration.status == "waitlisted" %}
-                <div class="table-actions">
-                  <form method="post" action="{% url 'registration_access:registration_cancel' registration.pk %}">
-                    {% csrf_token %}
-                    <button class="table-action table-action--delete" type="submit">Annuler l’inscription</button>
-                  </form>
-                </div>
-              {% elif registration.payment_status == "paid" %}
-                <span class="status-pill status-pill--success">Payée</span>
-              {% else %}
-                <span>—</span>
-              {% endif %}
-            </td>
-          </tr>
-        {% empty %}
-          <tr><td class="empty-cell" colspan="6"><div class="registration-empty"><span aria-hidden="true">◎</span><h2>Aucune inscription</h2><p>Vos demandes apparaîtront ici.</p><a class="text-link" href="{% url 'registration_access:registration_request' %}">Choisir un événement</a></div></td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+{% if registrations %}
+<section class="ra-files" aria-label="Mes inscriptions">
+  {% for registration in registrations %}
+    <article class="ra-file{% if registration.status == 'cancelled' %} ra-file--off{% endif %}">
+      <div class="ra-file__date" aria-hidden="true">{% if registration.event %}<strong>{{ registration.event.start_date|date:"j" }}</strong><span>{{ registration.event.start_date|date:"M" }}</span>{% else %}<i data-lucide="calendar" aria-hidden="true"></i>{% endif %}</div>
+      <div class="ra-file__main">
+        <h2>{{ registration.event_title }}</h2>
+        <p><span class="ra-cat{% if registration.ticket_type == 'vip' %} ra-cat--vip{% endif %}">{% if registration.ticket_type == 'vip' %}<i data-lucide="crown" aria-hidden="true"></i>{% else %}<i data-lucide="ticket" aria-hidden="true"></i>{% endif %} {{ registration.get_ticket_type_display }}</span> <span>{{ registration.participant_name }}</span>{% if registration.group_name %}<span class="ra-group"><i data-lucide="users" aria-hidden="true"></i> {{ registration.group_name }}</span>{% endif %}</p>
+        {% if registration.status == "offered" %}<p class="ra-file__note">Une place s’est libérée. Répondez avant le {{ registration.waitlist_offer_expires_at|date:"d/m/Y à H:i" }}.</p>
+        {% elif registration.status == "waitlisted" %}<p class="ra-file__note">Nous vous contacterons si une place se libère.</p>{% endif %}
+      </div>
+      {% include "registration_access/components/journey.html" with steps=registration.journey %}
+      <div class="ra-file__actions">
+        {% if registration.status == "pending" or registration.status == "offered" %}
+          {% if registration.payment_status == "pending" %}
+            <a class="btn btn-accent btn-sm" href="{% url 'registration_access:registration_confirm' registration.pk %}">{% if registration.status == "offered" %}Accepter la place{% elif registration.requires_payment %}Payer{% else %}Confirmer{% endif %}</a>
+          {% endif %}
+        {% elif registration.status == "confirmed" %}
+          {% for ticket in registration.tickets.all %}<a class="btn btn-primary btn-sm" href="{% url 'registration_access:my_ticket_detail' ticket.pk %}"><i data-lucide="ticket" aria-hidden="true"></i> Mon billet</a>{% endfor %}
+        {% endif %}
+        {% if registration.payment_status == "pending" and registration.status == "pending" or registration.payment_status == "pending" and registration.status == "offered" or registration.status == "waitlisted" %}
+          <form method="post" action="{% url 'registration_access:registration_cancel' registration.pk %}">{% csrf_token %}<button class="ra-cancel" type="submit">Annuler l’inscription</button></form>
+        {% endif %}
+      </div>
+    </article>
+  {% endfor %}
 </section>
 {% include "core/components/pagination.html" %}
+{% else %}
+<section class="page-card"><div class="registration-empty"><span aria-hidden="true"><i data-lucide="clipboard-list" aria-hidden="true"></i></span><h2>Aucune inscription</h2><p>Vos demandes apparaîtront ici.</p><a class="btn btn-primary" href="{% url 'registration_access:registration_request' %}">Choisir un événement</a></div></section>
+{% endif %}
+
+<aside class="ra-help" aria-label="Aide à l’inscription">
+  <span class="icon-badge"><i data-lucide="messages-square" aria-hidden="true"></i></span>
+  <div><h2>Une question sur votre inscription&nbsp;?</h2><p>L’assistant explique les paiements, les billets et la liste d’attente.</p></div>
+  <a class="btn btn-secondary" href="{% url 'registration_access:assistant' %}"><i data-lucide="sparkles" aria-hidden="true"></i> Consulter l’assistant</a>
+</aside>
 {% endblock %}

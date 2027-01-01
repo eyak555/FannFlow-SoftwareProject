@@ -1,14 +1,39 @@
-{% extends "core/base.html" %}
+{% extends "registration_access/base_module.html" %}
+{% load static %}
 
 {% block content %}
-<section class="page-card">
-  <header class="page-heading"><div><p class="eyebrow">Fiche point d’accès</p><h1>{{ access_point.name }}</h1><p class="page-intro">Emplacement et capacité de cet accès.</p></div>{% if user.is_authenticated %}<a class="btn btn-primary" href="{% url 'registration_access:entity_update' 'access-points' access_point.pk %}">Modifier le point d’accès</a>{% endif %}</header>
-  <dl class="detail-grid">
-    <div class="detail-item"><dt class="detail-label">Événement</dt><dd class="detail-value">{% if event_name %}{{ event_name }}{% else %}{{ access_point.event_id }}{% endif %}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Localisation</dt><dd class="detail-value">{{ access_point.location }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Capacité maximale simultanée</dt><dd class="detail-value">{{ access_point.capacity }}</dd></div>
-    <div class="detail-item"><dt class="detail-label">Présents</dt><dd class="detail-value">{{ current_occupancy }}</dd></div>
-  </dl>
-  <a class="btn btn-secondary" href="{% url 'registration_access:entity_list' 'access-points' %}">Retour aux points d’accès</a>
+<header class="ra-head">
+  <span class="pass__orbit pass__orbit--one" aria-hidden="true"></span>
+  <div class="ra-head__row">
+    <div>
+      <p class="eyebrow">Fiche point d’accès</p>
+      <h1>{{ access_point.name }}</h1>
+      <p class="ra-head__lede">{{ access_point.event.title }}</p>
+    </div>
+    <div class="ra-head__actions"><a class="btn btn-outline-light" href="{% url 'registration_access:entity_list' 'access-points' %}"><i data-lucide="arrow-left" aria-hidden="true"></i> Toutes les portes</a><a class="btn btn-accent" href="{% url 'registration_access:entity_update' 'access-points' access_point.pk %}"><i data-lucide="pencil" aria-hidden="true"></i> Modifier</a></div>
+  </div>
+</header>
+  <section class="plan3d plan3d--wide" data-plan="detail" data-plan-point="{{ access_point.pk }}" data-plan-url="{% url 'registration_access:entity_list' 'access-points' %}?plan=1" aria-label="Position sur le plan">
+  <div class="plan3d__view" data-plan-canvas></div>
+  <div class="plan3d__bar"><span class="live-badge__dot" aria-hidden="true"></span> En direct <strong><b data-plan-inside>0</b> sur place</strong></div>
+  <div class="plan3d__info" data-plan-info hidden aria-live="polite">
+    <strong data-info-name></strong><span data-info-place></span>
+    <dl><div><dt>Entrées</dt><dd data-info-entered>0</dd></div><div><dt>Sorties</dt><dd data-info-left>0</dd></div></dl>
+    
+  </div>
+  <p class="plan3d__help">Tournez la salle avec la souris. Salle type : seules les portes suivent vos données.</p>
 </section>
+<dl class="detail-grid ra-facts">
+    <div class="detail-item ra-facts__wide"><i data-lucide="building-2" aria-hidden="true"></i><dt class="detail-label">Lieu de l’événement</dt><dd class="detail-value">{{ access_point.site_location }}</dd></div>
+    <div class="detail-item"><i data-lucide="map-pin" aria-hidden="true"></i><dt class="detail-label">Repère sur le site</dt><dd class="detail-value">{{ access_point.location|default:"Non précisé" }}</dd></div>
+    <div class="detail-item"><i data-lucide="arrow-left-right" aria-hidden="true"></i><dt class="detail-label">Sens autorisé</dt><dd class="detail-value">{{ access_point.get_direction_display }}</dd></div>
+    <div class="detail-item"><i data-lucide="users" aria-hidden="true"></i><dt class="detail-label">Entrés ici, encore sur place</dt><dd class="detail-value">{{ active_visits }}</dd></div>
+  </dl>
+{% endblock %}
+
+{% block extra_js %}
+  {{ venue_plans|json_script:"venue-plans" }}
+  <script src="{% static 'registration_access/vendor/three.min.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/venue-plan.js' %}" defer></script>
+  <script src="{% static 'registration_access/js/access-points.js' %}" defer></script>
 {% endblock %}

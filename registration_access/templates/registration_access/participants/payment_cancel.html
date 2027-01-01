@@ -1,0 +1,14 @@
+{% extends "registration_access/base_module.html" %}
+
+{% block content %}
+<section class="ra-notice ra-notice--wait">
+  <span class="ra-notice__icon" aria-hidden="true"><i data-lucide="credit-card" aria-hidden="true"></i></span>
+  <p class="eyebrow">Paiement Stripe</p>
+  <h1>Paiement non terminé</h1>
+  <p>Le paiement n’a pas été confirmé. Votre inscription reste en attente.</p>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{% url 'registration_access:registration_confirm' registration.pk %}{% if request.GET.groupe %}?groupe=1{% endif %}">Reprendre le paiement</a>
+    <a class="btn btn-secondary" href="{% url 'registration_access:my_registrations' %}">Mes inscriptions</a>
+  </div>
+</section>
+{% endblock %}
