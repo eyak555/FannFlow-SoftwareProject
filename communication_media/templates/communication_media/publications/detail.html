@@ -4,7 +4,7 @@
 
 {% block heading %}Publication {{ item.get_platform_display }}{% endblock %}
 
-{% block subtitle %}Prévue le {{ item.publication_date|date:"j F Y à H:i" }} {% include "communication_media/publications/_countdown.html" %}{% endblock %}
+{% block subtitle %}{% if item.status == "publiee" %}Publiée le{% else %}Prévue le{% endif %} {{ item.publication_date|date:"j F Y à H:i" }} {% include "communication_media/publications/_countdown.html" %}{% endblock %}
 
 {% block badges %}
   <span class="press-badge cm-platform cm-platform--{{ item.platform }}">{{ item.get_platform_display }}</span>
@@ -29,11 +29,13 @@
 {% endblock %}
 
 {% block body %}
+  {% include "communication_media/shared/_watch_notice.html" %}
   {% if item.status == "publiee" %}
     <p class="hint cm-rule-note">Publication déjà en ligne : elle ne peut plus être annulée depuis FannFlow.</p>
   {% elif item.status == "annulee" %}
     <p class="hint cm-rule-note">Publication annulée : elle ne sera pas diffusée.</p>
   {% endif %}
+  {% include "communication_media/publications/_sending.html" %}
   <section aria-labelledby="contenu-titre">
     <h2 class="press-section-title" id="contenu-titre">Contenu</h2>
     <div class="cm-text">{{ item.content|linebreaks }}</div>
@@ -49,7 +51,7 @@
   <dt>Date de publication</dt>
   <dd>{{ item.publication_date|date:"j F Y à H:i" }}</dd>
   <dt>Statut</dt>
-  <dd>{{ item.get_status_display }}</dd>
+  <dd>{{ item.get_status_display }}{% if item.is_rectification %} · rectificatif ou annonce d’annulation{% endif %}</dd>
   <dt>Créée le</dt>
   <dd>{{ item.created_at|date:"j F Y à H:i" }}</dd>
   <dt>Dernière modification</dt>

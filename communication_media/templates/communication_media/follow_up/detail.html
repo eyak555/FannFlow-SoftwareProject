@@ -1,0 +1,134 @@
+{% extends "core/base.html" %}
+
+{% block extra_css %}{% include "communication_media/shared/_css.html" %}{% endblock %}
+
+{% block content %}
+  <div class="press-directory press-detail cm-page">
+    <nav class="press-breadcrumb" aria-label="Fil d’Ariane">
+      <ol>
+        <li><a href="{% url 'communication_media:home' %}">{{ module.title }}</a></li>
+        <li><a href="{% url 'communication_media:follow_up' %}">Suivi des événements</a></li>
+        <li aria-current="page">{{ event.title|truncatechars:60 }}</li>
+      </ol>
+    </nav>
+    <header class="page-header press-card-header">
+      <div>
+        <h1>{{ event.title }}</h1>
+        <p class="press-detail-org">{{ event.start_date|date:"j F Y à H:i" }} · {{ event.location }}</p>
+      </div>
+      <div class="page-header__actions">
+        <a class="btn btn-secondary" href="{% url 'events_program:entity_detail' 'events' event.pk %}">Fiche de l’événement</a>
+      </div>
+    </header>
+
+    {# --- Bouton Pause --- #}
+    <section class="cm-panel{% if pause %} cm-panel--pause{% endif %}" aria-labelledby="pause-titre">
+      <h2 class="press-section-title" id="pause-titre">{% if pause %}Communication en pause{% else %}Communication active{% endif %}</h2>
+      {% if pause %}
+        <p>Motif : <strong>{{ pause.reason }}</strong>, depuis le {{ pause.created_at|date:"j F Y à H:i" }}.
+          {{ scheduled }} publication{{ scheduled|pluralize }} programmée{{ scheduled|pluralize }}. Seuls les rectificatifs et les annonces d’annulation peuvent partir.</p>
+        {% if event_is_cancelled %}
+          <p class="hint">L’événement est annulé : la reprise sera possible s’il est rétabli.</p>
+        {% else %}
+          <form method="post" action="{% url 'communication_media:event_resume' event.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-primary"><i data-lucide="play" aria-hidden="true"></i> Reprendre</button>
+          </form>
+        {% endif %}
+      {% else %}
+        <form class="cm-action-row" method="post" action="{% url 'communication_media:event_pause' event.pk %}">
+          {% csrf_token %}
+          <label for="motif-pause">Motif de la pause</label>
+          <input class="ff-input" id="motif-pause" name="reason" maxlength="200" required placeholder="Exemple : programme en cours de révision">
+          <button type="submit" class="btn btn-secondary"><i data-lucide="pause" aria-hidden="true"></i> Mettre en pause</button>
+        </form>
+        <p class="hint">Bloque la programmation et la publication pour cet événement.</p>
+      {% endif %}
+    </section>
+
+    {# --- Effet Domino --- #}
+    {% if changes %}
+      <section aria-labelledby="changements-titre">
+        <h2 class="press-section-title" id="changements-titre">Ce qui a changé</h2>
+        <ul class="cm-linked">
+          {% for change in changes %}
+            <li>
+              <strong>{{ change.label }}</strong>
+              <span><del class="cm-old">{{ change.old }}</del> → <ins class="cm-new">{{ change.new }}</ins></span>
+              <span class="press-muted">{{ change.date|date:"d/m/Y H:i" }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+
+    <section aria-labelledby="alertes-titre">
+      <h2 class="press-section-title" id="alertes-titre">Passages à vérifier{% if alerts %} ({{ alerts|length }}){% endif %}</h2>
+      {% if not changes %}
+        <p class="press-muted">Aucun changement détecté sur cet événement.</p>
+      {% elif not alerts %}
+        <p class="press-muted">Aucun passage périmé : tous les textes suivent l’événement.</p>
+      {% endif %}
+      {% for alert in alerts %}
+        {% with content=alert.content %}
+          <article class="cm-alert">
+            <p class="cm-alert__where">
+              {% if alert.communication %}Communication{% else %}Publication{% endif %}
+              <a href="{{ content.get_absolute_url }}">{{ content }}</a>
+              {% include "communication_media/shared/_status.html" with value=content.status label=content.get_status_display %}
+              <span class="press-muted">{{ alert.get_source_display }}</span>
+            </p>
+            <p class="cm-alert__change"><del class="cm-old">{{ alert.old_text }}</del>
+              {% if alert.new_text %}→ <ins class="cm-new">{{ alert.new_text }}</ins>{% else %}<span class="press-muted">à reformuler vous-même</span>{% endif %}</p>
+            <div class="cm-action-row">
+              {% if content.is_online %}
+                <form method="post" action="{% url 'communication_media:alert_rectify' alert.pk %}">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-primary">Préparer un rectificatif</button>
+                </form>
+              {% elif alert.can_be_applied %}
+                <form method="post" action="{% url 'communication_media:alert_apply' alert.pk %}">
+                  {% csrf_token %}
+                  <button type="submit" class="btn btn-primary">Appliquer la correction</button>
+                </form>
+              {% elif alert.communication %}
+                <a class="btn btn-primary" href="{% url 'communication_media:communication_update' content.pk %}">Modifier le texte</a>
+              {% else %}
+                <a class="btn btn-primary" href="{% url 'communication_media:publication_update' content.pk %}">Modifier le texte</a>
+              {% endif %}
+              <form class="cm-action-row" method="post" action="{% url 'communication_media:alert_confirm' alert.pk %}">
+                {% csrf_token %}
+                <label class="visually-hidden" for="note-{{ alert.pk }}">Pourquoi « {{ alert.old_text }} » est correct</label>
+                <input class="ff-input" id="note-{{ alert.pk }}" name="note" maxlength="300" required placeholder="Pourquoi ce passage est correct">
+                <button type="submit" class="btn btn-secondary">C’est correct</button>
+              </form>
+            </div>
+          </article>
+        {% endwith %}
+      {% endfor %}
+
+      {% if changes %}
+        <form class="cm-ai-form" method="post" action="{% url 'communication_media:event_analyse' event.pk %}">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-secondary"><i data-lucide="sparkles" aria-hidden="true"></i> Approfondir avec l’IA</button>
+          <span class="hint">{% if ai_ready %}Cherche aussi les formulations indirectes. Les textes de cet événement sont envoyés au fournisseur d’IA.{% else %}Aucune clé IA configurée : seule l’analyse locale est active.{% endif %}</span>
+        </form>
+      {% endif %}
+    </section>
+
+    {% if settled %}
+      <section aria-labelledby="traitees-titre">
+        <h2 class="press-section-title" id="traitees-titre">Déjà traités</h2>
+        <ul class="cm-linked">
+          {% for alert in settled %}
+            <li>
+              <span>« {{ alert.old_text }} »</span>
+              <a href="{{ alert.content.get_absolute_url }}">{{ alert.content }}</a>
+              <span class="press-muted">{{ alert.get_status_display }}{% if alert.note %} : {{ alert.note }}{% endif %}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+  </div>
+{% endblock %}

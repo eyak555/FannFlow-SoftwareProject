@@ -1,0 +1,35 @@
+{% extends "core/base.html" %}
+
+{% block extra_css %}{% include "communication_media/shared/_css.html" %}{% endblock %}
+
+{% block content %}
+  <div class="press-directory cm-page">
+    <nav class="press-breadcrumb" aria-label="Fil d’Ariane">
+      <ol>
+        <li><a href="{% url 'communication_media:home' %}">{{ module.title }}</a></li>
+        <li aria-current="page">{{ page_title }}</li>
+      </ol>
+    </nav>
+    <header class="page-header">
+      <div>
+        <h1>{{ page_title }}</h1>
+        <p class="lede">Quand un événement change de date, de lieu ou de prix, FannFlow retrouve ici les textes à corriger.</p>
+      </div>
+    </header>
+
+    {% if events %}
+      <ul class="cm-linked">
+        {% for event in events %}
+          <li>
+            <a href="{% url 'communication_media:event_follow_up' event.pk %}">{{ event.title }}</a>
+            {% if event.n_alerts %}<span class="press-badge cm-flag cm-flag--alert">{{ event.n_alerts }} passage{{ event.n_alerts|pluralize }} à vérifier</span>{% endif %}
+            {% if event.communication_pause %}<span class="press-badge cm-flag cm-flag--pause">En pause</span>{% endif %}
+            <span class="press-muted">{{ event.start_date|date:"j F Y" }} · {{ event.location }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="press-muted">Aucun événement pour le moment.</p>
+    {% endif %}
+  </div>
+{% endblock %}

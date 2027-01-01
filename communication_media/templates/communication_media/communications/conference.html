@@ -1,0 +1,61 @@
+{% extends "core/base.html" %}
+{% load static %}
+
+{% block extra_css %}{% include "communication_media/shared/_css.html" %}{% endblock %}
+
+{% block content %}
+  <div class="press-directory press-detail cm-page">
+    <nav class="press-breadcrumb" aria-label="Fil d’Ariane">
+      <ol>
+        <li><a href="{% url 'communication_media:home' %}">{{ module.title }}</a></li>
+        <li><a href="{{ list_url }}">{{ crud.list_title }}</a></li>
+        <li><a href="{{ item.get_absolute_url }}">{{ item.title|truncatechars:50 }}</a></li>
+        <li aria-current="page">{{ page_title }}</li>
+      </ol>
+    </nav>
+    <header class="page-header press-card-header">
+      <div>
+        <h1>{{ page_title }}</h1>
+        <p class="press-detail-org">{{ item.title }}</p>
+      </div>
+      <div class="page-header__actions">
+        {% if questions %}
+          <button type="button" class="btn btn-secondary" data-read-questions hidden><i data-lucide="volume-2" aria-hidden="true"></i> Écouter les questions</button>
+        {% endif %}
+        {% if not item.is_online %}
+          <form class="cm-inline-form" method="post" action="{% url 'communication_media:conference_hold' item.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn {% if questions %}btn-secondary{% else %}btn-primary{% endif %}">{% if questions %}Relancer{% else %}Lancer la conférence{% endif %}</button>
+          </form>
+        {% endif %}
+      </div>
+    </header>
+
+    {% if not questions %}
+      <p class="press-muted">Des journalistes fictifs relisent votre texte et posent leurs questions les plus gênantes, avant les vrais.</p>
+    {% else %}
+      <p class="cm-notice {% if waiting %}cm-notice--alert{% else %}cm-notice--ok{% endif %}" role="status">
+        {{ answered }} réponse{{ answered|pluralize }} sur {{ questions|length }}.
+        {% if waiting %}{{ waiting }} question{{ waiting|pluralize }} critique{{ waiting|pluralize }} bloque{{ waiting|pluralize:",nt" }} la validation et la publication.
+        {% else %}Toutes les questions critiques ont une réponse.{% endif %}
+      </p>
+      {% for question in questions %}
+        <article class="cm-alert{% if question.answer %} cm-alert--done{% endif %}">
+          <p class="cm-alert__where">{{ question.journalist }}
+            {% if question.is_critical %}<span class="press-badge cm-flag cm-flag--alert">Critique</span>{% endif %}
+            <span class="press-muted">{% if question.from_ai %}IA{% else %}Analyse locale{% endif %}</span></p>
+          <h2 class="cm-question" id="question-{{ question.pk }}" data-question>{{ question.question }}</h2>
+          {% if question.hint %}<p class="hint">{{ question.hint }}</p>{% endif %}
+          <form method="post" action="{% url 'communication_media:question_answer' question.pk %}">
+            {% csrf_token %}
+            <textarea class="ff-input cm-answer" name="answer" rows="2" required minlength="{{ answer_min }}" aria-labelledby="question-{{ question.pk }}">{{ question.answer }}</textarea>
+            <button type="submit" class="btn {% if question.answer %}btn-secondary{% else %}btn-primary{% endif %}">{% if question.answer %}Modifier la réponse{% else %}Répondre{% endif %}</button>
+          </form>
+        </article>
+      {% endfor %}
+    {% endif %}
+    <p class="press-back"><a class="text-link" href="{{ item.get_absolute_url }}">← Retour à la communication</a></p>
+  </div>
+{% endblock %}
+
+{% block extra_js %}<script src="{% static 'communication_media/js/read_questions.js' %}" defer></script>{% endblock %}

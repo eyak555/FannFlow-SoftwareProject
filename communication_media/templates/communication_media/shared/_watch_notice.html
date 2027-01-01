@@ -1,0 +1,13 @@
+{# Avertissements d'une fiche : passages périmés et pause. Variables : item, open_alerts, event_pause. #}
+{% if open_alerts %}
+  <div class="cm-notice cm-notice--alert" role="status">
+    <p><strong>L’événement a changé.</strong> Ce texte cite encore {% for alert in open_alerts %}« {{ alert.old_text }} »{% if not forloop.last %}, {% endif %}{% endfor %}.</p>
+    <a class="btn btn-secondary" href="{% url 'communication_media:event_follow_up' item.event_id %}">Traiter</a>
+  </div>
+{% endif %}
+{% if event_pause %}
+  <div class="cm-notice cm-notice--pause" role="status">
+    <p><strong>Communication en pause</strong> pour cet événement : {{ event_pause.reason }}.</p>
+    <a class="btn btn-secondary" href="{% url 'communication_media:event_follow_up' item.event_id %}">Voir la pause</a>
+  </div>
+{% endif %}

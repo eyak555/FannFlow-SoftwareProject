@@ -7,6 +7,11 @@
 {% block badges %}{% include "communication_media/shared/_status.html" with value=item.status label=item.get_status_display %}{% endblock %}
 
 {% block extra_actions %}
+  {% if not item.is_online or item.questions.all %}
+    <a class="btn btn-secondary" href="{% url 'communication_media:conference' item.pk %}">
+      <i data-lucide="mic" aria-hidden="true"></i> Conférence blanche
+    </a>
+  {% endif %}
   {% if item.can_be_archived %}
     <form class="cm-inline-form" method="post" action="{% url 'communication_media:communication_archive' item.pk %}">
       {% csrf_token %}
@@ -18,6 +23,7 @@
 {% endblock %}
 
 {% block body %}
+  {% include "communication_media/shared/_watch_notice.html" %}
   {% if item.status == "brouillon" or item.status == "valide" %}
     <p class="hint cm-rule-note">Pas encore publiée : l’archivage sera possible une fois la communication publiée.</p>
   {% elif item.status == "archive" %}

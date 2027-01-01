@@ -1,0 +1,42 @@
+{# Envoi réel et lien suivi d'une publication. Variables : item, sending. #}
+{% with delivery=sending.delivery %}
+<section class="cm-panel" aria-labelledby="diffusion-titre">
+  <h2 class="press-section-title" id="diffusion-titre">Diffusion</h2>
+  {% if delivery.status == "envoyee" %}
+    <p class="cm-notice cm-notice--ok">{% if delivery.simulated %}<strong>Simulation</strong> le {{ delivery.sent_at|date:"j F Y à H:i" }} : aucun message n’est parti sur Telegram.{% else %}Envoyée sur Telegram le {{ delivery.sent_at|date:"j F Y à H:i" }}.{% endif %}</p>
+  {% elif delivery.status == "incertaine" %}
+    <div class="cm-notice cm-notice--pause">
+      <p><strong>À vérifier.</strong> {{ delivery.error }} Le message est-il visible sur le canal ?</p>
+      <form class="cm-action-row" method="post" action="{% url 'communication_media:publication_settle' item.pk %}">
+        {% csrf_token %}
+        <button class="btn btn-primary" name="arrived" value="oui">Oui, il est arrivé</button>
+        <button class="btn btn-secondary" name="arrived" value="non">Non, il manque</button>
+      </form>
+    </div>
+  {% elif delivery.status == "echec" %}
+    <p class="cm-notice cm-notice--alert">{{ delivery.error }}{% if delivery.next_attempt_at %} Nouvel essai automatique à {{ delivery.next_attempt_at|date:"H:i" }}.{% endif %}</p>
+  {% endif %}
+
+  {% if item.platform == "telegram" and item.status == "programmee" and delivery.status != "incertaine" %}
+    {% if sending.refusal %}
+      <p class="hint">{{ sending.refusal }}</p>
+    {% else %}
+      <form method="post" action="{% url 'communication_media:publication_send' item.pk %}">
+        {% csrf_token %}
+        <button class="btn btn-primary"><i data-lucide="send" aria-hidden="true"></i> {% if sending.simulated %}Simuler l’envoi{% else %}Envoyer maintenant{% endif %}</button>
+      </form>
+    {% endif %}
+  {% endif %}
+
+  {% if sending.link %}
+    <div class="cm-link-box">
+      <img src="{% url 'communication_media:publication_qr' item.pk %}" width="112" height="112" alt="QR code du lien suivi">
+      <div>
+        <p class="cm-choice-label">Lien suivi</p>
+        <p><a class="text-link data" href="{{ sending.link }}">{{ sending.link }}</a></p>
+        <p class="hint">{{ sending.clicks }} visite{{ sending.clicks|pluralize }}. {% if item.platform == "telegram" %}Le lien est ajouté au message à l’envoi.{% else %}Collez-le dans votre publication {{ item.get_platform_display }} pour mesurer son effet.{% endif %}</p>
+      </div>
+    </div>
+  {% endif %}
+</section>
+{% endwith %}

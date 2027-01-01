@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 from core.routing import crud_patterns
 from . import views
 
@@ -44,5 +44,29 @@ urlpatterns = [
     path("publications/<int:pk>/annuler/", views.publication_cancel, name="publication_cancel"),
     path("publications/<int:pk>/dupliquer/", views.publication_duplicate, name="publication_duplicate"),
     path("communications/<int:pk>/archiver/", views.communication_archive, name="communication_archive"),
+    # Seule partie publique : la redirection des liens suivis (voir links.py).
+    path("l/", include("communication_media.links")),
+    path("campagnes/", views.campaign_list, name="campaign_list"),
+    path("campagnes/creer/", views.campaign_create, name="campaign_create"),
+    path("campagnes/<int:pk>/", views.campaign_detail, name="campaign_detail"),
+    path("campagnes/<int:pk>/etape/", views.campaign_step, name="campaign_step"),
+    path("campagnes/textes/<int:pk>/approuver/", views.campaign_item_approve, name="campaign_item_approve"),
+    path("campagnes/textes/<int:pk>/ecarter/", views.campaign_item_reject, name="campaign_item_reject"),
+    path("campagnes/textes/<int:pk>/modifier/", views.campaign_item_edit, name="campaign_item_edit"),
+    path("publications/<int:pk>/envoyer/", views.publication_send, name="publication_send"),
+    path("publications/<int:pk>/confirmer/", views.publication_settle, name="publication_settle"),
+    path("publications/<int:pk>/qr/", views.publication_qr, name="publication_qr"),
+    path("resultats/", views.results, name="results"),
+    path("suivi/", views.follow_up, name="follow_up"),
+    path("suivi/<int:pk>/", views.event_follow_up, name="event_follow_up"),
+    path("suivi/<int:pk>/analyser/", views.event_analyse, name="event_analyse"),
+    path("suivi/<int:pk>/pause/", views.event_pause, name="event_pause"),
+    path("suivi/<int:pk>/reprendre/", views.event_resume, name="event_resume"),
+    path("alertes/<int:pk>/corriger/", views.alert_apply, name="alert_apply"),
+    path("alertes/<int:pk>/confirmer/", views.alert_confirm, name="alert_confirm"),
+    path("alertes/<int:pk>/rectifier/", views.alert_rectify, name="alert_rectify"),
+    path("communications/<int:pk>/conference/", views.conference, name="conference"),
+    path("communications/<int:pk>/conference/lancer/", views.conference_hold, name="conference_hold"),
+    path("questions/<int:pk>/repondre/", views.question_answer, name="question_answer"),
     *crud_patterns(views),
 ]

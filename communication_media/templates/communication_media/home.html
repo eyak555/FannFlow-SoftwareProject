@@ -18,6 +18,32 @@
         </div>
       </header>
 
+      {% if open_alerts or paused_events %}
+        <div class="cm-notice cm-home-notice {% if open_alerts %}cm-notice--alert{% else %}cm-notice--pause{% endif %}" role="status">
+          <p>{% if open_alerts %}<strong>{{ open_alerts }} passage{{ open_alerts|pluralize }} à vérifier</strong> après un changement d’événement.{% endif %}
+            {% if paused_events %}{{ paused_events }} événement{{ paused_events|pluralize }} en pause de communication.{% endif %}</p>
+          <a class="btn btn-secondary" href="{% url 'communication_media:follow_up' %}">Ouvrir le suivi</a>
+        </div>
+      {% endif %}
+
+      <nav class="cm-tools" aria-label="Outils de campagne">
+        <a class="cm-tool" href="{% url 'communication_media:campaign_list' %}">
+          <i data-lucide="sparkles" aria-hidden="true"></i>
+          <strong>Studio de campagne</strong>
+          <span>Une campagne complète et vérifiée à partir d’un événement.</span>
+        </a>
+        <a class="cm-tool" href="{% url 'communication_media:results' %}">
+          <i data-lucide="activity" aria-hidden="true"></i>
+          <strong>Pouls des publications</strong>
+          <span>La plateforme et le moment qui amènent le plus de visites.</span>
+        </a>
+        <a class="cm-tool" href="{% url 'communication_media:follow_up' %}">
+          <i data-lucide="shield-check" aria-hidden="true"></i>
+          <strong>Suivi des événements</strong>
+          <span>Textes périmés après un changement, et pauses.</span>
+        </a>
+      </nav>
+
       <section class="module-stat-grid" aria-label="Résumé de l’espace">
         <article class="module-stat">
           <span>Communications</span>

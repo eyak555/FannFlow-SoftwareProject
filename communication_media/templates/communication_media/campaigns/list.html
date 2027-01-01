@@ -1,0 +1,63 @@
+{% extends "core/base.html" %}
+
+{% block extra_css %}{% include "communication_media/shared/_css.html" %}{% endblock %}
+
+{% block content %}
+  <div class="press-directory cm-page">
+    <nav class="press-breadcrumb" aria-label="Fil d’Ariane">
+      <ol>
+        <li><a href="{% url 'communication_media:home' %}">{{ module.title }}</a></li>
+        <li aria-current="page">{{ page_title }}</li>
+      </ol>
+    </nav>
+    <header class="page-header">
+      <div>
+        <h1>{{ page_title }}</h1>
+        <p class="lede">Choisissez un événement : trois communiqués et cinq publications sont rédigés, comparés à sa fiche, puis planifiés. Vous approuvez chaque texte.</p>
+      </div>
+    </header>
+
+    {% if not ai_ready %}
+      <p class="cm-notice cm-notice--pause">Aucune clé IA configurée : les textes viennent de modèles locaux. La vérification et la planification fonctionnent normalement.</p>
+    {% endif %}
+
+    <section aria-labelledby="evenements-titre">
+      <h2 class="press-section-title" id="evenements-titre">Événements à venir</h2>
+      {% if events %}
+        <ul class="cm-linked">
+          {% for row in events %}
+            <li>
+              <strong>{{ row.event.title }}</strong>
+              <span class="press-muted cm-grow">{{ row.event.start_date|date:"j F Y" }} · {{ row.event.location }}</span>
+              {% if row.refusal %}
+                <span class="hint">{{ row.refusal }}</span>
+              {% else %}
+                <form class="cm-inline-form" method="post" action="{% url 'communication_media:campaign_create' %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="event" value="{{ row.event.pk }}">
+                  <button class="btn btn-primary"><i data-lucide="sparkles" aria-hidden="true"></i> Créer la campagne</button>
+                </form>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="press-muted">Aucun événement à venir.</p>
+      {% endif %}
+    </section>
+
+    {% if campaigns %}
+      <section aria-labelledby="campagnes-titre">
+        <h2 class="press-section-title" id="campagnes-titre">Campagnes</h2>
+        <ul class="cm-linked">
+          {% for campaign in campaigns %}
+            <li>
+              <a href="{{ campaign.get_absolute_url }}">{{ campaign.event.title }}</a>
+              <span class="press-muted">{% if campaign.step == "terminee" %}Textes approuvés : {{ campaign.n_approved }} sur {{ campaign.n_items }}{% else %}En préparation{% endif %} · {{ campaign.created_at|date:"d/m/Y H:i" }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+  </div>
+{% endblock %}

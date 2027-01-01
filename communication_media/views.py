@@ -1,7 +1,7 @@
 from django.contrib import messages
-from django.db.models import Case, Count, F, IntegerField, Value, When
+from django.db.models import Case, Count, F, IntegerField, Q, Value, When
 from django.db.models.functions import Lower
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -11,9 +11,22 @@ from django.views.generic import CreateView, DeleteView, DetailView, ListView, U
 from core.placeholders import render_crud_placeholder
 from events_program.models import Event
 
+from . import ai, campaign as studio, impact, pause, press_conference, publishing, pulse
 from .entities import MODULE
 from .forms import CommunicationForm, MediaContactForm, MediaForm, PressKitForm, PublicationForm
-from .models import Communication, Media, MediaContact, PressKit, Publication
+from .models import (
+    Campaign,
+    CampaignItem,
+    Communication,
+    Delivery,
+    EventPause,
+    ImpactAlert,
+    JournalistQuestion,
+    Media,
+    MediaContact,
+    PressKit,
+    Publication,
+)
 
 
 def module_home(request):
@@ -35,6 +48,8 @@ def module_home(request):
             "module": module,
             "page_title": MODULE["title"],
             "page_intro": MODULE["summary"],
+            "open_alerts": ImpactAlert.objects.filter(status=ImpactAlert.Status.OPEN).count(),
+            "paused_events": EventPause.objects.count(),
             "counts": {
                 "communications": Communication.objects.count(),
                 "drafts": Communication.objects.filter(status=Communication.Status.DRAFT).count(),
@@ -359,6 +374,10 @@ class EntityListView(SortedListMixin, EntityCrudMixin, ListView):
 
     def get_queryset(self):
         queryset = super().get_queryset().select_related(*self.related)
+        if hasattr(self.model, "impact_alerts"):  # communications et publications
+            queryset = queryset.select_related("event__communication_pause").annotate(
+                n_alerts=Count("impact_alerts", filter=Q(impact_alerts__status=ImpactAlert.Status.OPEN))
+            )
         event = self.get_selected_event()
         if event:
             queryset = queryset.filter(event=event)
@@ -381,6 +400,31 @@ class EntityDetailView(EntityCrudMixin, DetailView):
     def get_queryset(self):
         return super().get_queryset().select_related("event")
 
+    def open_alerts(self):
+        related = getattr(self.object, "impact_alerts", None)
+        return list(related.filter(status=ImpactAlert.Status.OPEN)) if related is not None else []
+
+    def sending(self):
+        """Publication : état de l'envoi réel et lien suivi."""
+        if not isinstance(self.object, Publication):
+            return None
+        link = getattr(self.object, "tracked_link", None)
+        return {
+            "delivery": Delivery.objects.filter(publication=self.object).first(),
+            "refusal": publishing.refusal(self.object),
+            "simulated": publishing.is_simulated(),
+            "link": link and publishing.link_url(link, publishing.base_url(self.request)),
+            "clicks": link.clicks.count() if link else 0,
+        }
+
+    def press_answers(self):
+        """Dossier de presse : réponses préparées en conférence blanche."""
+        if not isinstance(self.object, PressKit):
+            return []
+        return JournalistQuestion.objects.filter(
+            communication__press_kits=self.object
+        ).exclude(answer="")
+
     def get_template_names(self):
         return [f"communication_media/{self.crud.template_dir}/detail.html"]
 
@@ -389,6 +433,10 @@ class EntityDetailView(EntityCrudMixin, DetailView):
             page_title=label_of(self.object),
             update_url=reverse(self.crud.url_name("update"), args=[self.object.pk]),
             delete_url=reverse(self.crud.url_name("delete"), args=[self.object.pk]),
+            open_alerts=self.open_alerts(),
+            press_answers=self.press_answers(),
+            sending=self.sending(),
+            event_pause=pause.current_pause(getattr(self.object, "event", None)),
             **kwargs,
         )
 
@@ -642,9 +690,433 @@ def publication_duplicate(request, pk):
         content=original.content,
         publication_date=original.publication_date,
         status=Publication.Status.DRAFT,
+        is_rectification=original.is_rectification,
     )
     messages.success(
         request,
         "Copie créée en brouillon : changez la plateforme ou la date, puis enregistrez.",
     )
     return redirect("communication_media:publication_update", pk=copy.pk)
+
+
+# --- Suivi des événements : Effet Domino et Bouton Pause -----------------------
+
+
+def follow_up(request):
+    """Tous les événements suivis, ceux qui demandent une action en premier."""
+    open_alert = Q(communication_changes__alerts__status=ImpactAlert.Status.OPEN)
+    events = (
+        Event.objects.select_related("communication_pause")
+        .annotate(n_alerts=Count("communication_changes__alerts", filter=open_alert, distinct=True))
+        .order_by("-n_alerts", "-start_date")
+    )
+    return render(
+        request,
+        "communication_media/follow_up/list.html",
+        {"module": MODULE, "page_title": "Suivi des événements", "events": events},
+    )
+
+
+def event_follow_up(request, pk):
+    event = get_object_or_404(Event.objects.select_related("communication_pause"), pk=pk)
+    alerts = ImpactAlert.objects.filter(change__event=event).select_related(
+        "change", "communication", "publication"
+    )
+    changes = [
+        {
+            "label": change.get_field_display(),
+            "old": impact.display_value(change.field, impact.parse_value(change.field, change.old_value)),
+            "new": impact.display_value(change.field, impact.parse_value(change.field, change.new_value)),
+            "date": change.created_at,
+        }
+        for change in event.communication_changes.all()[:10]
+    ]
+    return render(
+        request,
+        "communication_media/follow_up/detail.html",
+        {
+            "module": MODULE,
+            "page_title": event.title,
+            "event": event,
+            "pause": getattr(event, "communication_pause", None),
+            "event_is_cancelled": event.status == Event.Status.CANCELLED,
+            "changes": changes,
+            "alerts": alerts.filter(status=ImpactAlert.Status.OPEN),
+            "settled": alerts.exclude(status=ImpactAlert.Status.OPEN).order_by("-resolved_at")[:10],
+            "scheduled": event.publications.filter(status=Publication.Status.SCHEDULED).count(),
+            "ai_ready": ai.is_configured(),
+        },
+    )
+
+
+def _back_to_event(pk):
+    return redirect("communication_media:event_follow_up", pk=pk)
+
+
+@require_POST
+def event_analyse(request, pk):
+    event = get_object_or_404(Event, pk=pk)
+    if not ai.is_configured():
+        messages.warning(
+            request,
+            "Aucune clé IA n’est configurée. L’analyse locale (dates, lieu, prix, titre) est déjà faite.",
+        )
+        return _back_to_event(pk)
+    try:
+        added = impact.analyse_with_ai(event)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+        return _back_to_event(pk)
+    if added is None:
+        messages.warning(request, "L’IA n’a pas répondu. Les alertes de l’analyse locale restent valables.")
+    elif added:
+        messages.success(request, f"L’IA a trouvé {added} passage{'s' if added > 1 else ''} de plus à vérifier.")
+    else:
+        messages.success(request, "L’IA n’a trouvé aucun autre passage périmé.")
+    return _back_to_event(pk)
+
+
+@require_POST
+def event_pause(request, pk):
+    event = get_object_or_404(Event, pk=pk)
+    try:
+        pause.pause_event(event, request.POST.get("reason", ""))
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    else:
+        messages.success(request, f"La communication de « {event.title} » est en pause.")
+    return _back_to_event(pk)
+
+
+@require_POST
+def event_resume(request, pk):
+    event = get_object_or_404(Event, pk=pk)
+    try:
+        late = pause.resume_event(event)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+        return _back_to_event(pk)
+    text = f"La communication de « {event.title} » reprend."
+    if late:
+        plural = "s" if late > 1 else ""
+        text += (
+            f" {late} publication{plural} dont la date est passée pendant la pause "
+            f"{'sont repassées' if late > 1 else 'est repassée'} en brouillon."
+        )
+    messages.success(request, text)
+    return _back_to_event(pk)
+
+
+def _get_alert(pk):
+    return get_object_or_404(
+        ImpactAlert.objects.select_related("change__event", "communication", "publication"), pk=pk
+    )
+
+
+@require_POST
+def alert_apply(request, pk):
+    alert = _get_alert(pk)
+    try:
+        impact.apply_correction(alert)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    else:
+        messages.success(request, f"« {alert.old_text} » a été remplacé par « {alert.new_text} ».")
+    return _back_to_event(alert.change.event_id)
+
+
+@require_POST
+def alert_confirm(request, pk):
+    alert = _get_alert(pk)
+    try:
+        impact.confirm_passage(alert, request.POST.get("note", ""))
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    else:
+        messages.success(request, f"« {alert.old_text} » est noté comme correct.")
+    return _back_to_event(alert.change.event_id)
+
+
+@require_POST
+def alert_rectify(request, pk):
+    alert = _get_alert(pk)
+    try:
+        draft = impact.prepare_rectification(alert)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+        return _back_to_event(alert.change.event_id)
+    messages.success(request, "Rectificatif créé en brouillon : relisez-le, puis publiez-le.")
+    return redirect(draft)
+
+
+# --- Conférence Blanche ---------------------------------------------------------
+
+
+def conference(request, pk):
+    communication = get_object_or_404(Communication.objects.select_related("event"), pk=pk)
+    questions = list(communication.questions.all())
+    return render(
+        request,
+        "communication_media/communications/conference.html",
+        {
+            "module": MODULE,
+            "crud": COMMUNICATION_CRUD,
+            "list_url": reverse("communication_media:communication_list"),
+            "page_title": "Conférence blanche",
+            "item": communication,
+            "questions": questions,
+            "answered": sum(1 for question in questions if question.answer),
+            "waiting": sum(1 for question in questions if question.is_critical and not question.answer),
+            "answer_min": JournalistQuestion.ANSWER_MIN_LENGTH,
+        },
+    )
+
+
+@require_POST
+def conference_hold(request, pk):
+    communication = get_object_or_404(Communication.objects.select_related("event"), pk=pk)
+    try:
+        by_ai = press_conference.hold(communication)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+        return redirect(communication)
+    messages.success(
+        request,
+        "Les journalistes de l’IA ont posé leurs questions."
+        if by_ai
+        else "Questions préparées par l’analyse locale (sans IA).",
+    )
+    return redirect("communication_media:conference", pk=pk)
+
+
+@require_POST
+def question_answer(request, pk):
+    question = get_object_or_404(JournalistQuestion.objects.select_related("communication"), pk=pk)
+    try:
+        press_conference.answer(question, request.POST.get("answer", ""))
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    else:
+        messages.success(request, "Réponse enregistrée.")
+    return redirect("communication_media:conference", pk=question.communication_id)
+
+
+# --- Publication réelle ------------------------------------------------------------
+
+
+@require_POST
+def publication_send(request, pk):
+    publication = get_object_or_404(Publication.objects.select_related("event"), pk=pk)
+    try:
+        delivery = publishing.publish_now(publication, publishing.base_url(request))
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+        return redirect(publication)
+    if delivery.status == Delivery.Status.SENT:
+        messages.success(
+            request,
+            "Simulation : aucun message n’est réellement parti (bot Telegram non configuré)."
+            if delivery.simulated
+            else "Publication envoyée sur Telegram.",
+        )
+    elif delivery.status == Delivery.Status.UNCERTAIN:
+        messages.warning(request, f"{delivery.error} Vérifiez le canal avant de renvoyer.")
+    else:
+        messages.error(request, delivery.error)
+    return redirect(publication)
+
+
+@require_POST
+def publication_settle(request, pk):
+    delivery = get_object_or_404(Delivery.objects.select_related("publication"), publication_id=pk)
+    arrived = request.POST.get("arrived") == "oui"
+    try:
+        publishing.settle(delivery, arrived)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    else:
+        messages.success(
+            request, "Envoi confirmé." if arrived else "C’est noté : vous pouvez renvoyer la publication."
+        )
+    return redirect(delivery.publication)
+
+
+def publication_qr(request, pk):
+    """QR code du lien suivi, à imprimer sur une affiche."""
+    import qrcode
+    from qrcode.image.svg import SvgPathImage
+
+    publication = get_object_or_404(Publication, pk=pk)
+    url = publishing.link_url(publishing.link_for(publication), publishing.base_url(request))
+    image = qrcode.make(url, image_factory=SvgPathImage, box_size=12, border=2)
+    return HttpResponse(image.to_string(), content_type="image/svg+xml")
+
+
+# --- Studio de campagne ----------------------------------------------------------------
+
+
+def campaign_list(request):
+    events = [
+        {"event": event, "refusal": studio.start_refusal(event)}
+        for event in Event.objects.filter(end_date__gte=timezone.now()).order_by("start_date")
+    ]
+    return render(
+        request,
+        "communication_media/campaigns/list.html",
+        {
+            "module": MODULE,
+            "page_title": "Studio de campagne",
+            "events": events,
+            "campaigns": Campaign.objects.select_related("event").annotate(
+                n_approved=Count("items", filter=Q(items__status=CampaignItem.Status.APPROVED)),
+                n_items=Count("items"),
+            )[:20],
+            "ai_ready": ai.is_configured(),
+        },
+    )
+
+
+@require_POST
+def campaign_create(request):
+    raw = request.POST.get("event", "")
+    event = get_object_or_404(Event, pk=int(raw) if raw.isdigit() else 0)
+    unfinished = event.campaigns.exclude(step=Campaign.Step.DONE).first()
+    if unfinished:
+        return redirect(unfinished)
+    try:
+        return redirect(studio.start(event))
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+        return redirect("communication_media:campaign_list")
+
+
+def campaign_detail(request, pk):
+    campaign = get_object_or_404(Campaign.objects.select_related("event"), pk=pk)
+    steps = [step for step in Campaign.Step if step != Campaign.Step.DONE]
+    position = steps.index(campaign.step) if campaign.step in steps else len(steps)
+    items = list(campaign.items.select_related("communication", "publication"))
+    return render(
+        request,
+        "communication_media/campaigns/detail.html",
+        {
+            "module": MODULE,
+            "page_title": f"Campagne : {campaign.event.title}",
+            "campaign": campaign,
+            "is_done": campaign.step == Campaign.Step.DONE,
+            "agents": [
+                {
+                    "label": step.label,
+                    "message": campaign.journal[index]["message"] if index < len(campaign.journal) else "",
+                    "state": "done" if index < position else "current" if index == position else "waiting",
+                }
+                for index, step in enumerate(steps)
+            ],
+            "groups": [
+                ("Communiqués de presse", [item for item in items if item.is_press_release]),
+                ("Publications", [item for item in items if not item.is_press_release]),
+            ],
+            "blocked": sum(1 for item in items if item.issues and item.status == CampaignItem.Status.PROPOSED),
+            "approved": sum(1 for item in items if item.status == CampaignItem.Status.APPROVED),
+            "total": len(items),
+            "sheet": {
+                "Dates": studio.facts.write_period(campaign.event),
+                "Lieu": campaign.event.location,
+                "Billet Standard": impact.price_text(campaign.event.ticket_price),
+                "Billet VIP": impact.price_text(campaign.event.vip_ticket_price),
+            }.items(),
+        },
+    )
+
+
+@require_POST
+def campaign_step(request, pk):
+    """Un agent travaille ; la page appelle cette adresse étape par étape."""
+    campaign = get_object_or_404(Campaign.objects.select_related("event"), pk=pk)
+    try:
+        message = studio.advance(campaign)
+    except impact.ActionRefused as refusal:
+        if "application/json" not in request.headers.get("Accept", ""):
+            messages.error(request, str(refusal))
+            return redirect(campaign)
+        return JsonResponse({"error": str(refusal)}, status=409)
+    if "application/json" not in request.headers.get("Accept", ""):
+        return redirect(campaign)  # sans JavaScript : bouton « Étape suivante »
+    return JsonResponse({"message": message, "done": campaign.step == Campaign.Step.DONE})
+
+
+def _campaign_item(pk):
+    return get_object_or_404(CampaignItem.objects.select_related("campaign__event"), pk=pk)
+
+
+def _back_to_item(item):
+    return redirect(f"{item.campaign.get_absolute_url()}#texte-{item.pk}")
+
+
+@require_POST
+def campaign_item_approve(request, pk):
+    item = _campaign_item(pk)
+    try:
+        result = studio.approve(item)
+    except impact.ActionRefused as refusal:
+        messages.error(request, f"{item.label} : {refusal}")
+        return _back_to_item(item)
+    if result is None:
+        item.refresh_from_db()
+        messages.error(request, f"{item.label} : approbation refusée. {' ; '.join(item.issues)}.")
+    elif isinstance(result, Publication):
+        when = timezone.localtime(result.publication_date)
+        messages.success(request, f"{item.label} : publication programmée le {when:%d/%m/%Y à %H:%M}.")
+    else:
+        messages.success(request, f"{item.label} : communication validée et ajoutée au module.")
+    return _back_to_item(item)
+
+
+@require_POST
+def campaign_item_reject(request, pk):
+    item = _campaign_item(pk)
+    try:
+        studio.reject(item)
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    return _back_to_item(item)
+
+
+@require_POST
+def campaign_item_edit(request, pk):
+    item = _campaign_item(pk)
+    try:
+        studio.edit(item, request.POST.get("title", ""), request.POST.get("content", ""))
+    except impact.ActionRefused as refusal:
+        messages.error(request, str(refusal))
+    else:
+        if item.issues:
+            messages.warning(request, f"{item.label} : {len(item.issues)} erreur(s) de fait à corriger.")
+        else:
+            messages.success(request, f"{item.label} : texte conforme à la fiche.")
+    return _back_to_item(item)
+
+
+# --- Résultats ----------------------------------------------------------------------------
+
+
+def results(request):
+    posts = pulse.measured_posts()
+    platforms, moments = pulse.analyse(posts)
+    return render(
+        request,
+        "communication_media/results.html",
+        {
+            "module": MODULE,
+            "page_title": "Pouls des publications",
+            "tables": [
+                {"title": "Quelle plateforme ?", "rows": platforms, "best": pulse.recommendation(platforms)},
+                {"title": "Quel moment ?", "rows": moments, "best": pulse.recommendation(moments)},
+            ],
+            "posts": pulse.with_registrations(posts[:15]),
+            "n_posts": len(posts),
+            "n_clicks": sum(post.n_clicks for post in posts),
+            "min_posts": pulse.MIN_POSTS,
+            "min_clicks": pulse.MIN_CLICKS,
+            "simulated": pulse.has_simulated_data(),
+        },
+    )

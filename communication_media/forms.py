@@ -8,10 +8,13 @@ from django.utils import timezone
 from core.forms import FannFlowModelForm
 from events_program.models import Event
 
+from .impact import stale_passages
+from .pause import current_pause, refusal as pause_refusal
 from .models import (
     MEDIA_EXTENSIONS,
     MEDIA_FILE_RULES,
     Communication,
+    ImpactAlert,
     Media,
     MediaContact,
     PressKit,
@@ -196,6 +199,18 @@ class ModuleForm(FannFlowModelForm):
                 "événement. Retirez-le d’abord de ce dossier.",
             )
 
+    def check_up_to_date(self, field, text):
+        """Effet Domino : refuse de diffuser un texte qui cite une ancienne
+        information de l'événement."""
+        passages = stale_passages(self.cleaned_data.get("event"), text, self.instance)
+        if passages:
+            names = ", ".join(f"« {passage} »" for passage in passages[:3])
+            self.add_error(
+                field,
+                f"Information périmée : l’événement a changé, mais le texte cite encore {names}. "
+                "Corrigez-le, ou enregistrez-le en brouillon et traitez l’alerte dans « Suivi des événements ».",
+            )
+
     def _required_text(self, name, single_line=False):
         value = self.cleaned_data.get(name) or ""
         value = " ".join(value.split()) if single_line else value.strip()
@@ -282,6 +297,7 @@ class CommunicationForm(ModuleForm):
             Communication.Status.ARCHIVED,
         ):
             self.add_error("status", Communication.ONLY_PUBLISHED_CAN_BE_ARCHIVED)
+        self._check_before_release(cleaned, previous)
         event = cleaned.get("event")
         if event and self.event_changed():
             if self.instance.media.exclude(event=event).exists():
@@ -292,6 +308,30 @@ class CommunicationForm(ModuleForm):
                 )
             self.check_press_kits_follow(self.instance)
         return cleaned
+
+    def _check_before_release(self, cleaned, previous):
+        """Trois contrôles avant « Validé » ou « Publié »."""
+        Status = Communication.Status
+        status, event = cleaned.get("status"), cleaned.get("event")
+        rectification = cleaned.get("type") == Communication.Type.CORRECTION
+        if status not in (Status.VALIDATED, Status.PUBLISHED) or previous == Status.PUBLISHED:
+            return
+        if not rectification:
+            self.check_up_to_date("content", f"{cleaned.get('title', '')}\n{cleaned.get('content', '')}")
+        if status == previous:
+            return
+        pause = current_pause(event)
+        if pause and status == Status.PUBLISHED and not rectification:
+            self.add_error("status", pause_refusal(pause, "publication impossible"))
+        if self.instance.pk:
+            waiting = self.instance.open_critical_questions().count()
+            if waiting:
+                plural = "s" if waiting > 1 else ""
+                self.add_error(
+                    "status",
+                    f"Conférence blanche : {waiting} question{plural} critique{plural} sans réponse. "
+                    "Répondez-y avant de valider ou de publier.",
+                )
 
 
 # --- Média -----------------------------------------------------------------
@@ -532,6 +572,7 @@ class PressKitForm(ModuleForm):
                 "que des communications validées ou publiées : "
                 f"validez-{'les' if several else 'la'} d’abord.",
             )
+        self._check_new_communications(cleaned)
         event = cleaned.get("event")
         if not event:
             return cleaned
@@ -546,6 +587,22 @@ class PressKitForm(ModuleForm):
                 )
         return cleaned
 
+    def _check_new_communications(self, cleaned):
+        """Effet Domino et Conférence Blanche : on n'ajoute pas au dossier un
+        texte périmé ou qui laisse une question critique sans réponse. Les
+        communications déjà présentes ne bloquent pas la modification."""
+        included = set(self.instance.communications.values_list("pk", flat=True)) if self.instance.pk else set()
+        for item in cleaned.get("communications") or []:
+            if item.pk in included:
+                continue
+            if item.impact_alerts.filter(status=ImpactAlert.Status.OPEN).exists():
+                reason = "contient une information périmée. Traitez d’abord son alerte"
+            elif item.open_critical_questions().exists():
+                reason = "a une question critique sans réponse. Terminez d’abord sa conférence blanche"
+            else:
+                continue
+            self.add_error("communications", f"Sélection refusée : « {item.title} » {reason}.")
+
 
 # --- Publication -----------------------------------------------------------
 
@@ -553,21 +610,23 @@ class PressKitForm(ModuleForm):
 class PublicationForm(ModuleForm):
     fieldsets = (
         ("Publication", ("event", "platform", "content")),
-        ("Planification", ("publication_date", "status")),
+        ("Planification", ("publication_date", "status", "is_rectification")),
     )
 
     class Meta:
         model = Publication
-        fields = ["event", "platform", "content", "publication_date", "status"]
+        fields = ["event", "platform", "content", "publication_date", "status", "is_rectification"]
         labels = {
             "event": "Événement",
             "platform": "Plateforme",
             "content": "Contenu",
             "publication_date": "Date de publication",
             "status": "Statut",
+            "is_rectification": "Rectificatif ou annonce d’annulation",
         }
         help_texts = {
-            "content": "280 caractères maximum pour X, 5 000 pour les autres plateformes.",
+            "is_rectification": "À cocher si le message corrige une information : il peut partir pendant une pause.",
+            "content": "280 caractères maximum pour X, 3 900 pour Telegram, 5 000 pour les autres plateformes.",
             "status": "« Programmée » exige une date future ; « Publiée », une date passée ou actuelle.",
             "publication_date": "1 heure minimum entre deux publications sur la même plateforme.",
         }
@@ -646,6 +705,16 @@ class PublicationForm(ModuleForm):
                     "Une publication publiée ne peut pas avoir une date future : "
                     "choisissez le statut « Programmée ».",
                 )
+        if (
+            platform == Publication.Platform.TELEGRAM
+            and status == Publication.Status.PUBLISHED
+            and not (original and original.status == Publication.Status.PUBLISHED)
+        ):
+            self.add_error(
+                "status",
+                "Sur Telegram, « Publiée » veut dire réellement envoyée : programmez la publication, "
+                "FannFlow l’enverra.",
+            )
         platform_changed = original is None or original.platform != platform
         if (
             status == Publication.Status.SCHEDULED
@@ -655,7 +724,23 @@ class PublicationForm(ModuleForm):
             and (date_changed or status_changed or platform_changed)
         ):
             self._check_free_slot(platform, date, original)
+        self._check_event_state(cleaned, original, date_changed or status_changed)
         return cleaned
+
+    def _check_event_state(self, cleaned, original, planning_changed):
+        """Effet Domino puis Bouton Pause, avant « Programmée » ou « Publiée »."""
+        Status = Publication.Status
+        event, status = cleaned.get("event"), cleaned.get("status")
+        if (
+            status not in (Status.SCHEDULED, Status.PUBLISHED)
+            or cleaned.get("is_rectification")
+            or (original and original.status == Status.PUBLISHED)
+        ):
+            return
+        self.check_up_to_date("content", cleaned.get("content") or "")
+        pause = current_pause(event)
+        if pause and (planning_changed or self.event_changed() or original.is_rectification):
+            self.add_error("status", pause_refusal(pause, "programmation et publication impossibles"))
 
     # Créneau proposé quand la date choisie est refusée (bouton « Utiliser ce créneau »).
     suggested_slot = None

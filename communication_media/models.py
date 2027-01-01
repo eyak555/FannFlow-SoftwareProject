@@ -1,4 +1,5 @@
 import os
+import secrets
 import uuid
 from datetime import timedelta
 
@@ -95,6 +96,7 @@ class Communication(models.Model):
         NEWSLETTER = "newsletter", "Newsletter"
         INFORMATION = "note", "Note d’information"
         INVITATION = "invitation", "Invitation presse"
+        CORRECTION = "rectificatif", "Rectificatif"
 
     class Language(models.TextChoices):
         FRENCH = "fr", "Français"
@@ -144,6 +146,28 @@ class Communication(models.Model):
     @property
     def can_be_archived(self):
         return self.status == self.Status.PUBLISHED
+
+    # --- Points communs avec Publication (Effet Domino, Bouton Pause) -------
+
+    @property
+    def is_rectification(self):
+        """Un rectificatif cite l'ancienne information et reste autorisé
+        pendant une pause."""
+        return self.type == self.Type.CORRECTION
+
+    @property
+    def is_online(self):
+        """Déjà diffusée : le texte ne se corrige plus en silence."""
+        return self.status in (self.Status.PUBLISHED, self.Status.ARCHIVED)
+
+    @property
+    def full_text(self):
+        return f"{self.title}\n{self.content}"
+
+    # --- Conférence Blanche -------------------------------------------------
+
+    def open_critical_questions(self):
+        return self.questions.filter(is_critical=True, answer="")
 
 
 # Règles des fichiers médias, sur le modèle de la photo de profil du projet
@@ -300,6 +324,7 @@ class Publication(models.Model):
         LINKEDIN = "linkedin", "LinkedIn"
         TIKTOK = "tiktok", "TikTok"
         YOUTUBE = "youtube", "YouTube"
+        TELEGRAM = "telegram", "Telegram"
         WEBSITE = "site_web", "Site web FannFlow"
         OTHER = "autre", "Autre"
 
@@ -311,7 +336,8 @@ class Publication(models.Model):
 
     CONTENT_MAX_LENGTH = 5000
     # Limite de caractères imposée par certaines plateformes.
-    PLATFORM_MAX_LENGTH = {"x": 280}
+    # Telegram accepte 4 096 caractères, dont le lien suivi ajouté à l'envoi.
+    PLATFORM_MAX_LENGTH = {"x": 280, "telegram": 3900}
     # Écart minimal entre deux publications sur la même plateforme : au-delà
     # de deux messages rapprochés, l'algorithme des réseaux pénalise le compte
     # et les abonnés ne voient qu'un des deux messages.
@@ -324,6 +350,7 @@ class Publication(models.Model):
     status = models.CharField(
         "statut", max_length=12, choices=Status.choices, default=Status.DRAFT
     )
+    is_rectification = models.BooleanField("rectificatif ou annonce d’annulation", default=False)
     created_at = models.DateTimeField("créée le", auto_now_add=True)
     updated_at = models.DateTimeField("modifiée le", auto_now=True)
 
@@ -342,6 +369,26 @@ class Publication(models.Model):
     def excerpt(self):
         text = " ".join(self.content.split())
         return text if len(text) <= 60 else f"{text[:57].rstrip()}…"
+
+    # --- Points communs avec Communication (Effet Domino, Bouton Pause) -----
+
+    @property
+    def is_online(self):
+        return self.status == self.Status.PUBLISHED
+
+    @property
+    def full_text(self):
+        return self.content
+
+    @property
+    def is_frozen(self):
+        """Programmée, mais retenue par la pause de son événement."""
+        return (
+            self.status == self.Status.SCHEDULED
+            and not self.is_rectification
+            and self.event is not None
+            and hasattr(self.event, "communication_pause")
+        )
 
     # --- Annulation (règle métier) -----------------------------------------
     #
@@ -429,3 +476,297 @@ class Publication(models.Model):
                 "Un brouillon se modifie ou se supprime."
             )
         return None
+
+
+# --- Effet Domino ------------------------------------------------------------
+#
+# Quand un événement change (date, lieu, prix, titre), le module enregistre le
+# changement (EventChange) et ouvre une alerte (ImpactAlert) pour chaque
+# contenu qui cite encore l'ancienne information. Voir impact.py.
+
+
+class EventChange(models.Model):
+    """Une information d'un événement a changé (ancienne → nouvelle valeur)."""
+
+    class Field(models.TextChoices):
+        TITLE = "title", "Titre"
+        START = "start_date", "Date de début"
+        END = "end_date", "Date de fin"
+        LOCATION = "location", "Lieu"
+        PRICE = "ticket_price", "Prix du billet"
+
+    event = models.ForeignKey(
+        "events_program.Event", on_delete=models.CASCADE, related_name="communication_changes"
+    )
+    field = models.CharField("information", max_length=20, choices=Field.choices)
+    # Texte brut (dates au format ISO) : relu par impact.parse_value().
+    old_value = models.CharField("ancienne valeur", max_length=255)
+    new_value = models.CharField("nouvelle valeur", max_length=255)
+    created_at = models.DateTimeField("détecté le", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "changement d’événement"
+        verbose_name_plural = "changements d’événement"
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self):
+        return f"{self.get_field_display()} : {self.old_value} → {self.new_value}"
+
+
+class ImpactAlert(models.Model):
+    """Passage d'un contenu devenu faux après un changement d'événement."""
+
+    class Source(models.TextChoices):
+        LOCAL = "local", "Analyse locale"
+        RELATIVE = "relatif", "Expression relative"
+        AI = "ia", "Analyse IA"
+
+    class Status(models.TextChoices):
+        OPEN = "ouverte", "À vérifier"
+        FIXED = "corrigee", "Corrigée"
+        CONFIRMED = "verifiee", "Vérifiée"
+        RECTIFIED = "rectifiee", "Rectificatif préparé"
+
+    change = models.ForeignKey(EventChange, on_delete=models.CASCADE, related_name="alerts")
+    communication = models.ForeignKey(
+        Communication, null=True, blank=True, on_delete=models.CASCADE, related_name="impact_alerts"
+    )
+    publication = models.ForeignKey(
+        Publication, null=True, blank=True, on_delete=models.CASCADE, related_name="impact_alerts"
+    )
+    old_text = models.CharField("passage périmé", max_length=300)
+    new_text = models.CharField("correction proposée", max_length=300, blank=True)
+    source = models.CharField(max_length=10, choices=Source.choices, default=Source.LOCAL)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN)
+    note = models.CharField("justification", max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "alerte Effet Domino"
+        verbose_name_plural = "alertes Effet Domino"
+        ordering = ["pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(communication__isnull=False, publication__isnull=True)
+                    | models.Q(communication__isnull=True, publication__isnull=False)
+                ),
+                name="impact_alert_one_content",
+            )
+        ]
+
+    def __str__(self):
+        return f"« {self.old_text} » dans {self.content}"
+
+    @property
+    def content(self):
+        return self.communication or self.publication
+
+    @property
+    def can_be_applied(self):
+        return self.status == self.Status.OPEN and bool(self.new_text) and not self.content.is_online
+
+    def close(self, status, note=""):
+        self.status = status
+        self.note = note
+        self.resolved_at = timezone.now()
+        self.save(update_fields=["status", "note", "resolved_at"])
+
+
+# --- Bouton Pause ------------------------------------------------------------
+
+
+class EventPause(models.Model):
+    """La communication d'un événement est en pause tant que la ligne existe."""
+
+    event = models.OneToOneField(
+        "events_program.Event", on_delete=models.CASCADE, related_name="communication_pause"
+    )
+    reason = models.CharField("motif", max_length=200)
+    automatic = models.BooleanField("déclenchée par l’annulation de l’événement", default=False)
+    created_at = models.DateTimeField("en pause depuis", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "pause de communication"
+        verbose_name_plural = "pauses de communication"
+
+    def __str__(self):
+        return f"{self.event} — {self.reason}"
+
+
+# --- Conférence Blanche ------------------------------------------------------
+
+
+class JournalistQuestion(models.Model):
+    """Question qu'un journaliste pourrait poser sur une communication."""
+
+    ANSWER_MIN_LENGTH = 10
+
+    communication = models.ForeignKey(
+        Communication, on_delete=models.CASCADE, related_name="questions"
+    )
+    journalist = models.CharField("journaliste", max_length=80)
+    question = models.CharField("question", max_length=300)
+    hint = models.CharField("information utile", max_length=300, blank=True)
+    is_critical = models.BooleanField("critique", default=False)
+    from_ai = models.BooleanField("proposée par l’IA", default=False)
+    answer = models.TextField("réponse", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "question de journaliste"
+        verbose_name_plural = "questions de journalistes"
+        ordering = ["-is_critical", "pk"]
+
+    def __str__(self):
+        return self.question
+
+
+# --- Publication réelle et liens suivis ----------------------------------------
+
+
+def new_link_code():
+    return secrets.token_urlsafe(6)
+
+
+class TrackedLink(models.Model):
+    """Lien court propre à une publication : il compte les visites obtenues."""
+
+    publication = models.OneToOneField(
+        Publication, on_delete=models.CASCADE, related_name="tracked_link"
+    )
+    code = models.CharField(max_length=16, unique=True, default=new_link_code, editable=False)
+
+    class Meta:
+        verbose_name = "lien suivi"
+        verbose_name_plural = "liens suivis"
+
+    def __str__(self):
+        return self.code
+
+
+class LinkClick(models.Model):
+    """Une visite. Aucune donnée personnelle : ni adresse IP, ni compte."""
+
+    link = models.ForeignKey(TrackedLink, on_delete=models.CASCADE, related_name="clicks")
+    clicked_at = models.DateTimeField(default=timezone.now)
+    simulated = models.BooleanField("donnée de démonstration", default=False)
+
+    class Meta:
+        verbose_name = "visite"
+        verbose_name_plural = "visites"
+        indexes = [models.Index(fields=["link", "clicked_at"])]
+
+
+class Delivery(models.Model):
+    """Envoi réel d'une publication. Une seule ligne par publication : c'est
+    ce qui empêche un double envoi (voir publishing.py)."""
+
+    class Status(models.TextChoices):
+        WAITING = "attente", "En attente"
+        SENDING = "envoi", "Envoi en cours"
+        SENT = "envoyee", "Envoyée"
+        FAILED = "echec", "Échec"
+        UNCERTAIN = "incertaine", "À vérifier"
+
+    publication = models.OneToOneField(Publication, on_delete=models.CASCADE, related_name="delivery")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.WAITING)
+    attempts = models.PositiveSmallIntegerField("tentatives", default=0)
+    started_at = models.DateTimeField(null=True, blank=True)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    external_id = models.CharField("identifiant du message", max_length=40, blank=True)
+    error = models.CharField("erreur", max_length=300, blank=True)
+    simulated = models.BooleanField("simulation", default=False)
+
+    class Meta:
+        verbose_name = "envoi"
+        verbose_name_plural = "envois"
+
+
+# --- Studio de campagne ----------------------------------------------------------
+
+
+class Campaign(models.Model):
+    """Campagne préparée par des agents, étape par étape (voir campaign.py)."""
+
+    class Step(models.TextChoices):
+        WRITE = "redaction", "Rédacteur"
+        VERIFY = "verification", "Vérificateur de faits"
+        REVIEW = "critique", "Critique"
+        PLAN = "planification", "Planificateur"
+        DONE = "terminee", "Terminée"
+
+    event = models.ForeignKey(
+        "events_program.Event", on_delete=models.CASCADE, related_name="campaigns"
+    )
+    step = models.CharField(max_length=15, choices=Step.choices, default=Step.WRITE)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    journal = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "campagne"
+        verbose_name_plural = "campagnes"
+        ordering = ["-pk"]
+
+    def __str__(self):
+        return f"Campagne — {self.event}"
+
+    def get_absolute_url(self):
+        return reverse("communication_media:campaign_detail", args=[self.pk])
+
+
+class CampaignItem(models.Model):
+    """Texte proposé : rien n'entre dans le module sans approbation humaine."""
+
+    class Status(models.TextChoices):
+        PROPOSED = "propose", "À approuver"
+        APPROVED = "approuve", "Approuvé"
+        REJECTED = "refuse", "Écarté"
+
+    campaign = models.ForeignKey(Campaign, on_delete=models.CASCADE, related_name="items")
+    # Une plateforme pour une publication, vide pour un communiqué.
+    platform = models.CharField(max_length=12, choices=Publication.Platform.choices, blank=True)
+    language = models.CharField(
+        max_length=2, choices=Communication.Language.choices, default=Communication.Language.FRENCH
+    )
+    title = models.CharField(max_length=200, blank=True)
+    content = models.TextField()
+    planned_at = models.DateTimeField(null=True, blank=True)
+    from_ai = models.BooleanField(default=False)
+    rewritten = models.BooleanField("réécrit par le critique", default=False)
+    issues = models.JSONField(default=list, blank=True)
+    missing = models.JSONField(default=list, blank=True)
+    score = models.PositiveSmallIntegerField(default=0)
+    remark = models.CharField(max_length=300, blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PROPOSED)
+    communication = models.ForeignKey(
+        Communication, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    publication = models.ForeignKey(
+        Publication, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        verbose_name = "élément de campagne"
+        verbose_name_plural = "éléments de campagne"
+        ordering = ["pk"]
+
+    def __str__(self):
+        return self.label
+
+    @property
+    def is_press_release(self):
+        return not self.platform
+
+    @property
+    def label(self):
+        if self.is_press_release:
+            return f"Communiqué — {self.get_language_display()}"
+        return self.get_platform_display()
+
+    @property
+    def result(self):
+        return self.communication or self.publication

@@ -1,0 +1,73 @@
+{% extends "core/base.html" %}
+
+{% block extra_css %}{% include "communication_media/shared/_css.html" %}{% endblock %}
+
+{% block content %}
+  <div class="press-directory cm-page">
+    <nav class="press-breadcrumb" aria-label="Fil d’Ariane">
+      <ol>
+        <li><a href="{% url 'communication_media:home' %}">{{ module.title }}</a></li>
+        <li aria-current="page">{{ page_title }}</li>
+      </ol>
+    </nav>
+    <header class="page-header">
+      <div>
+        <h1>{{ page_title }}</h1>
+        <p class="lede">Ce que vos publications amènent vraiment, mesuré pendant les 48 heures qui suivent chacune. Publications : {{ n_posts }}. Visites : {{ n_clicks }}.</p>
+      </div>
+    </header>
+
+    {% if simulated %}
+      <p class="cm-notice cm-notice--pause"><strong>Données simulées.</strong> Des visites de démonstration sont incluses : ces résultats ne décrivent pas un vrai public.</p>
+    {% endif %}
+
+    <div class="cm-pulse">
+      {% for table in tables %}
+        <section class="cm-panel">
+          <h2 class="press-section-title">{{ table.title }}</h2>
+          {% if not table.rows %}
+            <p><strong>Pas encore de recommandation.</strong> Il faut au moins deux options avec {{ min_posts }} publications chacune, et {{ min_clicks }} visites au total.</p>
+          {% else %}
+            {% if table.best %}
+              <p class="cm-notice cm-notice--ok">Recommandé : <strong>{{ table.best.label }}</strong>, probabilité d’être la meilleure option : {{ table.best.percent }}.</p>
+            {% else %}
+              <p class="cm-notice cm-notice--pause">Trop serré pour recommander : aucune option n’atteint 80 % de probabilité.</p>
+            {% endif %}
+            <ul class="cm-bars">
+              {% for row in table.rows %}
+                <li>
+                  <span class="cm-bars__label">{{ row.label }}</span>
+                  <span class="cm-bars__track" aria-hidden="true"><span style="width: {{ row.bar }}%"></span></span>
+                  <span class="data">{{ row.expected|floatformat:0 }}</span>
+                  <span class="hint">entre {{ row.low|floatformat:0 }} et {{ row.high|floatformat:0 }} visites en moyenne · {{ row.posts }} publications · probabilité d’être la meilleure : {{ row.percent }}</span>
+                </li>
+              {% endfor %}
+            </ul>
+          {% endif %}
+        </section>
+      {% endfor %}
+    </div>
+    <p class="hint">Estimations bayésiennes : avec peu de publications, elles restent proches de la moyenne générale. L’heure recommandée est utilisée par le Studio de campagne.</p>
+
+    {% if posts %}
+      <h2 class="press-section-title">Dernières publications mesurées</h2>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th scope="col">Publication</th><th scope="col">Date</th><th scope="col">Visites</th><th scope="col">Inscriptions 48 h avant</th><th scope="col">Inscriptions 48 h après</th></tr></thead>
+          <tbody>
+            {% for post in posts %}
+              <tr>
+                <th scope="row"><a href="{{ post.get_absolute_url }}">{{ post }}</a></th>
+                <td data-label="Date" class="data">{{ post.publication_date|date:"d/m/Y H:i" }}</td>
+                <td data-label="Visites" class="data">{{ post.n_clicks }}</td>
+                <td data-label="Inscriptions avant" class="data">{{ post.before }}</td>
+                <td data-label="Inscriptions après" class="data">{{ post.after }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">Les inscriptions concernent tout l’événement. Une hausse après une publication est un indice, pas une preuve : d’autres causes sont possibles.</p>
+    {% endif %}
+  </div>
+{% endblock %}

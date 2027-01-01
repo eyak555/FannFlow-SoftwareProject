@@ -29,6 +29,18 @@
     {% endwith %}
   </section>
 
+  {% if press_answers %}
+    <section aria-labelledby="questions-titre">
+      <h2 class="press-section-title" id="questions-titre">Questions-réponses pour les journalistes</h2>
+      <dl class="cm-text cm-faq">
+        {% for question in press_answers %}
+          <dt>{{ question.question }}</dt>
+          <dd>{{ question.answer|linebreaksbr }}</dd>
+        {% endfor %}
+      </dl>
+    </section>
+  {% endif %}
+
   <section aria-labelledby="medias-titre">
     <h2 class="press-section-title" id="medias-titre">Médias inclus</h2>
     {% with included=item.media.all %}
